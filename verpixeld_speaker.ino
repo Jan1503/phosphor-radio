@@ -30,24 +30,13 @@
 #include <ESP_I2S.h>
 #include <U8g2lib.h>
 #include "soc/gpio_reg.h"
+#include "esp_wifi.h"
+#include "esp_ota_ops.h"
+#include "esp_task_wdt.h"
 
-#define FW_VERSION "spk-0.1"
+#define FW_VERSION "spk-0.5"
 
-// ---- pins (ESP32-S3-Zero, top view, USB up: left row 5V GND 3V3 1..6, right row TX RX 13..7) ----
-static const int PIN_ENC_A = 1;     // rotary encoder CLK
-static const int PIN_ENC_B = 2;     // rotary encoder DT
-static const int PIN_ENC_SW = 3;    // rotary encoder push button (to GND)
-static const int PIN_I2S_BCLK = 4;  // MAX98357A BCLK
-static const int PIN_I2S_LRC = 5;   // MAX98357A LRC
-static const int PIN_I2S_DOUT = 6;  // MAX98357A DIN
-static const int PIN_AMP_SD = 7;    // MAX98357A SD: low = off (no hiss in pauses)
-static const int PIN_VFD_SCK = 9;   // via level shifter to CN1 21
-static const int PIN_VFD_DATA = 10; // CN1 15 (RXD)
-static const int PIN_VFD_CSS = 11;  // CN1 23
-static const int PIN_VFD_CD = 12;   // CN1 19
-static const int PIN_VFD_RES = 13;  // CN1 26
-static const int PIN_LED = 21;      // WS2812 on the board
-static const int PIN_BOOT = 0;
+#include "Board.h"
 
 // ---- settings (NVS) -------------------------------------------------------------------------------
 struct Settings {
@@ -62,6 +51,14 @@ struct Settings {
   uint16_t cushionStart = 100; // jitter cushion at a stream start, ms
   bool stereo = true;         // two MAX98357A (left/right by their SD pins); off = one amp, mono mix
   uint16_t dupMs = 45;        // verpixeld sends each packet again this much later; 0 = no copies
+  bool onlyBG = true;         // Wi-Fi 802.11b/g only, no 802.11n aggregation (stalls with U7 APs); restart
+  int8_t bass = 0;            // low shelf at 150 Hz, -6..+6 dB
+  int8_t treble = 0;          // high shelf at 6 kHz, -6..+6 dB
+  int8_t balance = 0;         // -10 (left only) .. +10 (right only)
+  uint8_t view = 0;           // 0 now playing, 1 VU needles, 2 LED level, 3 spectrum, 4 scope, 5 goniometer, 6 clock
+  bool idleStars = true;      // idle: starfield with a drifting clock (else the plain clock)
+  uint8_t sceneMin = 0;       // scenes change by themselves every n minutes (0 = no)
+  bool nightDim = true;       // 22:00 to 7:00 the display is darker
 };
 static Settings cfg;
 static Preferences prefs;
@@ -81,6 +78,14 @@ static void loadSettings() {
   cfg.cushionStart = prefs.getUShort("cush", 100);
   cfg.stereo = prefs.getBool("st", true);
   cfg.dupMs = prefs.getUShort("dupms", 45);
+  cfg.onlyBG = prefs.getBool("bg", true);
+  cfg.bass = prefs.getChar("bass", 0);
+  cfg.treble = prefs.getChar("treb", 0);
+  cfg.balance = prefs.getChar("bal", 0);
+  cfg.view = prefs.getUChar("view", 0);
+  cfg.idleStars = prefs.getBool("stars", true);
+  cfg.sceneMin = prefs.getUChar("scmin", 0);
+  cfg.nightDim = prefs.getBool("night", true);
   prefs.end();
 }
 
@@ -99,6 +104,14 @@ static void saveSettings() {
   prefs.putUShort("cush", cfg.cushionStart);
   prefs.putBool("st", cfg.stereo);
   prefs.putUShort("dupms", cfg.dupMs);
+  prefs.putBool("bg", cfg.onlyBG);
+  prefs.putChar("bass", cfg.bass);
+  prefs.putChar("treb", cfg.treble);
+  prefs.putChar("bal", cfg.balance);
+  prefs.putUChar("view", cfg.view);
+  prefs.putBool("stars", cfg.idleStars);
+  prefs.putUChar("scmin", cfg.sceneMin);
+  prefs.putBool("night", cfg.nightDim);
   prefs.end();
 }
 
@@ -115,6 +128,10 @@ struct HostState {
   uint32_t posMs = 0, durMs = 0, posAt = 0;   // position at millis() posAt
   uint8_t setFlags = 0;                       // VSET flags (radio = 8)
   uint8_t panelBright = 0xFF;                 // VSET byte 13: 1..100, 0xFF = own setting
+  uint8_t wallBright = 0;                     // VSET byte 5: the wall's brightness, 0..100
+  uint16_t sleepMin = 0;                      // VSET 6..7: sleep timer, minutes left
+  uint16_t alarmMin = 0xFFFF;                 // VSET 10..11: alarm time (minute of the day), 0xFFFF none
+  uint8_t alarmDays = 0;                      // VSET 12: weekdays, bit 0 Monday; 0 once
   int32_t clockOffset = -1;                   // seconds of the day at millis() 0, -1 unknown
   uint32_t lastSeen = 0;                      // millis() of the last control datagram
   bool hostVolume = false;                    // VVOL applied (RAM only)
@@ -126,10 +143,24 @@ static portMUX_TYPE hostMux = portMUX_INITIALIZER_UNLOCKED;
 
 // One volume: the knob, the web page and verpixeld's VVOL all set cfg.volume; only the knob and the web
 // page save it. verpixeld reads it back from /status and passes a turn on to the other panels.
-static uint8_t effectiveVolume() { return cfg.volume; }
-static bool effectiveMute() { return cfg.muted; }
+// The alarm fades in and the sleep timer fades out by overriding the level for a while (-1 = no); standby
+// silences the board whatever the level.
+static volatile bool g_standby = false;
+static volatile int16_t g_volOverride = -1;
+static uint8_t effectiveVolume() { return g_volOverride >= 0 ? (uint8_t)g_volOverride : cfg.volume; }
+static bool effectiveMute() { return g_standby || (cfg.muted && g_volOverride < 0); }
+
+/** The local time from NTP (Europe/Berlin), false until it is known. */
+static bool localTm(struct tm &t) {
+  time_t s = time(nullptr);
+  if (s < 1700000000) return false;
+  localtime_r(&s, &t);
+  return true;
+}
 
 static int secondsOfDay() {
+  struct tm t;
+  if (localTm(t)) return t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec;   // NTP first, verpixeld's clock else
   if (host.clockOffset < 0) return -1;
   return (int)((host.clockOffset + millis() / 1000) % 86400);
 }
@@ -140,14 +171,82 @@ static uint32_t positionMs() {
   return host.durMs && p > host.durMs ? host.durMs : p;
 }
 
+// verpixeld's lists (VLST, long names from VLSX): 1 favorites, 2 radio, 3 wall layouts, for the menu.
+static const int ListMax = 48, NameLen = 64;
+struct PanelListData {
+  uint8_t gen = 0, total = 0, active = 0xFF, def = 0xFF;
+  bool longNames = false;
+  char names[ListMax][NameLen];
+};
+static PanelListData g_lists[3];
+
 static char g_hostname[40];
+
+// ---- safe boot ---------------------------------------------------------------------------------------
+// A new firmware (update over Wi-Fi or USB) starts as "pending". It counts as good only after it ran 60 s
+// with sound, display and network tasks alive; a crash or hang before that and the bootloader goes back to
+// the firmware before. The Arduino core would mark it good at once; this tells it to wait.
+// The core declares it in C (esp32-hal-misc.c); a C++ definition would not replace its weak "false".
+extern "C" bool verifyRollbackLater() { return true; }
+
+static bool g_fwConfirmed = false;
+static const char *g_fwState = "running";
+
+static void confirmFirmware(const char *why) {
+  if (g_fwConfirmed) return;
+  g_fwConfirmed = true;
+  const esp_partition_t *run = esp_ota_get_running_partition();
+  esp_ota_img_states_t st;
+  if (run && esp_ota_get_state_partition(run, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
+    esp_ota_mark_app_valid_cancel_rollback();
+    g_fwState = "confirmed";
+    Serial.printf("[boot] new firmware confirmed (%s)\n", why);
+  } else {
+    g_fwState = "valid";   // flashed over USB, or confirmed on an earlier start
+  }
+}
+
+/** Restart on purpose (settings, Wi-Fi, update): a firmware that got this far is fine, keep it. */
+static void restartNow() {
+  if (millis() > 10000) confirmFirmware("restart on request");
+  delay(300);
+  ESP.restart();
+}
+
+static const char *resetReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_SW: return "restart";
+    case ESP_RST_PANIC: return "crash";
+    case ESP_RST_INT_WDT: return "watchdog (interrupt)";
+    case ESP_RST_TASK_WDT: return "watchdog (task)";
+    case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_BROWNOUT: return "brown-out (power)";
+    case ESP_RST_DEEPSLEEP: return "deep sleep";
+    case ESP_RST_USB: return "USB";
+    default: return "other";
+  }
+}
 static TaskHandle_t g_vfdTask = nullptr;   // the display task, woken at once for the volume overlay
 static volatile bool g_volumeOverlay = false;
 static uint32_t g_volumeShownAt = 0;
 
-#include "Audio.h"
+// Defined further down (Menu.h, Net.h), used by the display.
+static bool menuDraw(uint32_t now);
+static void drawToast(uint32_t now);
+static void sendWallSpectrum();
+static void toast(const char *text);
+
+// What the knob does (Input.h makes them, Menu.h acts on them; /ui on the web page sends them too).
+enum class Ev : uint8_t { Turn, Click, Double, Hold, PressTurn, LongHold };
+static void uiEvent(Ev e, int d);
+
+#include "Player.h"
+#include "Radio.h"
+#include "Alarm.h"
 #include "Vfd.h"
 #include "Net.h"
+#include "Menu.h"
 #include "Input.h"
 
 // ---- LED ------------------------------------------------------------------------------------------
@@ -157,7 +256,10 @@ static void updateLed() {
   next = millis() + 100;
   if (g_apMode) { neopixelWrite(PIN_LED, 0, 0, (millis() / 500) % 2 ? 30 : 0); return; }      // blue blink: set-up
   if (WiFi.status() != WL_CONNECTED) { neopixelWrite(PIN_LED, 0, 0, 25); return; }            // blue: Wi-Fi
-  if (millis() - host.lastSeen > 5000) { neopixelWrite(PIN_LED, 25, 0, 0); return; }          // red: no verpixeld
+  if (radio.source == SRC_VERPIXELD && millis() - host.lastSeen > 5000) {                    // red: no verpixeld
+    neopixelWrite(PIN_LED, 25, 0, 0);
+    return;
+  }
   if (audio.live) {                                                                            // white: plays
     uint8_t v = 4 + (uint8_t)(audio.levelPeak * 40);
     neopixelWrite(PIN_LED, v, v, v);
@@ -181,6 +283,8 @@ static void serialHelp() {
     "  stereo on|off     two amps left/right, or one amp with the mono mix (restart)\n"
     "  tone l|r|lr       1 kHz test tone for 3 s on the left, right or both channels\n"
     "  dup <ms>          verpixeld sends each packet again this much later (0 off, 8..225)\n"
+    "  bg on|off         Wi-Fi 802.11b/g only (no 802.11n aggregation), restart\n"
+    "  radio <url>       play a station; radio stop, radio fav <n> (favorite n), radio v (back to verpixeld)\n"
     "  name <name>       board name\n"
     "  reboot");
 }
@@ -214,8 +318,7 @@ static void handleSerial() {
       cfg.pass = s2 > 0 ? arg.substring(s2 + 1) : "";
       saveSettings();
       Serial.println("[spk] Wi-Fi saved, restarting");
-      delay(300);
-      ESP.restart();
+      restartNow();
     }
     else if (cmd == "vol") { setOwnVolume(arg.toInt()); printStatus(); }
     else if (cmd == "mute") { setOwnMute(!cfg.muted); printStatus(); }
@@ -231,9 +334,31 @@ static void handleSerial() {
     else if (cmd == "cush") { cfg.cushionStart = constrain(arg.toInt(), 40, 300); saveSettings(); }
     else if (cmd == "stereo") { cfg.stereo = arg != "off"; saveSettings(); Serial.println("[spk] saved, restart to apply"); }
     else if (cmd == "dup") { int v = arg.toInt(); cfg.dupMs = v <= 0 ? 0 : constrain(v, 8, 225); saveSettings(); printStatus(); }
+    else if (cmd == "bg") { cfg.onlyBG = arg != "off"; saveSettings(); Serial.println("[spk] saved, restart to apply"); }
     else if (cmd == "tone") { audio.tone(arg == "l" ? 1 : arg == "r" ? 2 : 3); Serial.println("[spk] tone 3 s"); }
+    else if (cmd == "mem") {
+      Serial.printf("[mem] internal free %u, largest %u, min %u | PSRAM free %u | wifi %d ip %s gw %s\n",
+                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                    (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                    (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), (unsigned)ESP.getFreePsram(),
+                    (int)WiFi.status(), WiFi.localIP().toString().c_str(), WiFi.gatewayIP().toString().c_str());
+    }
+    else if (cmd == "radio") {
+      if (arg == "stop") radio.stop();
+      else if (arg == "v") radio.toVerpixeld();
+      else if (arg.startsWith("fav")) radio.playFav(arg.substring(3).toInt());
+      else if (arg.startsWith("http")) radio.play("", arg.c_str());
+      else if (arg == "top" || arg.startsWith("tag:") || arg.startsWith("name:")) {
+        radio.foundQuery[0] = 0;
+        radio.browse(arg.c_str(), arg.c_str());
+        uint32_t t0 = millis();
+        while (radio.browsing && millis() - t0 < 15000) delay(50);
+        for (int i = 0; i < radio.foundCount; i++) Serial.printf("  %2d %s  %s\n", i, radio.found[i].name, radio.found[i].url);
+      }
+      Serial.printf("[radio] %s %s %s\n", radio.source ? "radio" : "verpixeld", radio.station, radio.streamTitle);
+    }
     else if (cmd == "name") { cfg.name = arg; saveSettings(); Serial.println("[spk] name saved, applies after restart"); }
-    else if (cmd == "reboot") ESP.restart();
+    else if (cmd == "reboot") restartNow();
     else Serial.println("? (h for help)");
     line = "";
   }
@@ -241,7 +366,12 @@ static void handleSerial() {
 
 // ---- main -------------------------------------------------------------------------------------------
 void setup() {
+  // loop() (web page, menu time-out, serial) shares CPU 1 with the radio decoder and the display (priority 2);
+  // at the default 1 it waited behind them and the web page answered late.
+  vTaskPrioritySet(nullptr, 2);
   Serial.begin(115200);
+  Serial.printf("[boot] %s on %s, reset: %s, PSRAM %u KB\n", FW_VERSION, BOARD_NAME, resetReason(),
+                (unsigned)(ESP.getPsramSize() / 1024));
   pinMode(PIN_BOOT, INPUT_PULLUP);
   neopixelWrite(PIN_LED, 0, 0, 20);
   loadSettings();
@@ -265,6 +395,9 @@ void setup() {
     forceSetup = millis() - t0 >= 3000;
   }
   net.begin(forceSetup);
+  radio.begin();
+  radio.resume();       // the station that played when the board went off
+  alarmClock.load();
   vfd.startTask();
   Serial.printf("[spk] %s %s ready. h for help.\n", g_hostname, FW_VERSION);
 }
@@ -272,7 +405,15 @@ void setup() {
 void loop() {
   handleSerial();
   net.loop();
+  menuLoop();
+  alarmClock.loop();
   updateLed();
+  // Firmware good after 60 s with the tasks alive (they feed the watchdog; a hang restarts before this),
+  // and with memory left for Wi-Fi: a build that ate the internal RAM kept Wi-Fi "connected" but deaf
+  // (no ping, no web page) and must not be kept. It stays on probation; the next restart goes back.
+  if (!g_fwConfirmed && millis() > 60000 && (g_apMode || WiFi.status() == WL_CONNECTED) &&
+      heap_caps_get_free_size(MALLOC_CAP_INTERNAL) > 24 * 1024)
+    confirmFirmware("60 s running");
   if (g_saveDue && (int32_t)(millis() - g_saveDue) >= 0) {
     g_saveDue = 0;
     saveSettings();

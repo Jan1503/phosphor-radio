@@ -4,10 +4,13 @@
 // After every reset: clear, wait, all display areas to graphic RAM (no font ROM in this version).
 //
 // Screens: playing (title marquee, artist/station, time bar, spectrum, volume, clock), volume overlay,
-// idle clock (dimmed, moves by a pixel every few minutes), Wi-Fi set-up and status lines.
+// idle clock (dimmed, drawn a few pixels elsewhere every few minutes), Wi-Fi set-up and status lines.
 // Burn-in: this glass shows worn dots where a till printed SUBTOTAL/TOTAL (bottom area); the spectrum sits
 // there, because it changes all the time.
 #pragma once
+
+static uint32_t hash32(uint32_t x);                          // Scenes.h
+static void drawScene(U8G2 &g, int scene, uint32_t now);
 
 struct Vfd {
   U8G2 g;
@@ -117,7 +120,7 @@ struct Vfd {
    */
   static void splitTitle(const char *in, char *title, size_t tn, char *sub, size_t sn) {
     static const char Dot[] = " \xC2\xB7 ";   // " · " in UTF-8
-    char t[100];
+    char t[200];
     snprintf(t, sizeof t, "%s", in);
     char station[100] = "";
     char *dot = nullptr;
@@ -163,25 +166,83 @@ struct Vfd {
     else snprintf(out, n, "%02d:%02d", s / 3600, (s / 60) % 60);
   }
 
+  /** What plays: verpixeld's title, or the radio's "Artist - Title \xC2\xB7 Station". */
+  static void currentTitle(char *t, size_t n) {
+    if (radio.source == SRC_RADIO) { radio.titleLine(t, n); return; }
+    portENTER_CRITICAL(&hostMux);
+    snprintf(t, n, "%s", host.title);
+    portEXIT_CRITICAL(&hostMux);
+  }
+
+  /**
+   * A small radio mast (17 x 10 px, top left at x, y; below the artist line): a thin antenna on a lattice
+   * tower, and on both sides of its tip two arcs that ripple outwards slowly: inner, both, outer, quiet;
+   * 0.9 s a step.
+   */
+  void radioMast(int x, int y, uint32_t now) {
+    static const uint8_t Mast[][2] = {{8, 1}, {8, 2}, {7, 3}, {8, 3}, {9, 3}, {8, 4}, {7, 5}, {9, 5}, {6, 6},
+                                      {7, 6}, {8, 6}, {9, 6}, {10, 6}, {6, 7}, {8, 7}, {10, 7}, {6, 8}, {7, 8},
+                                      {8, 8}, {9, 8}, {10, 8}, {5, 9}, {11, 9}};
+    static const uint8_t Inner[][2] = {{11, 0}, {12, 1}, {12, 2}, {12, 3}, {11, 4}};
+    static const uint8_t Outer[][2] = {{14, 0}, {15, 1}, {15, 2}, {15, 3}, {14, 4}};
+    for (auto &p : Mast) g.drawPixel(x + p[0], y + p[1]);
+    int step = (now / 900) % 4;   // 0 quiet, 1 inner, 2 both, 3 outer
+    auto arcs = [&](const uint8_t (*a)[2], int n) {
+      for (int i = 0; i < n; i++) {
+        g.drawPixel(x + a[i][0], y + a[i][1]);
+        g.drawPixel(x + 16 - a[i][0], y + a[i][1]);
+      }
+    };
+    if (step == 1 || step == 2) arcs(Inner, 5);
+    if (step == 2 || step == 3) arcs(Outer, 5);
+  }
+
   void drawPlaying(uint32_t now) {
     static uint32_t titleSince = 0, artistSince = 0;
     static char lastTitle[100], lastArtist[100];
-    char t[100], title[100], artist[100];
-    portENTER_CRITICAL(&hostMux);
-    memcpy(t, host.title, sizeof t);
-    portEXIT_CRITICAL(&hostMux);
+    char t[200], title[100], artist[100];
+    currentTitle(t, sizeof t);
     splitTitle(t, title, sizeof title, artist, sizeof artist);
-    if (!title[0]) snprintf(title, sizeof title, "%s", audio.live ? "verpixeld" : "");
-    if (!artist[0] && (host.setFlags & 8)) snprintf(artist, sizeof artist, "Radio");
+    bool isRadio = radio.source == SRC_RADIO;
+    if (!title[0]) snprintf(title, sizeof title, "%s", isRadio ? "Radio" : audio.live ? "verpixeld" : "");
+    if (!artist[0] && !isRadio && (host.setFlags & 8)) snprintf(artist, sizeof artist, "Radio");
 
     g.setFont(u8g2_font_7x13B_tf);
     marquee(title, 11, now, titleSince, lastTitle, sizeof lastTitle);
     g.setFont(u8g2_font_5x8_tf);
     marquee(artist, 21, now, artistSince, lastArtist, sizeof lastArtist);
 
-    // Time and bar (files with a length); radio and streams show only the time that runs.
+    // Time and bar (files with a length); radio and streams show only the time that runs. Sound that no
+    // player owns (a camera in the VLC extension, an extension's own sound) has no time: a blinking LIVE.
     char a[12], b[12];
+    if (isRadio) {
+      // The radio: its state on the left (an antenna with waves while it plays), codec and bit rate right.
+      char st[24] = "", cb[20] = "";
+      bool failed = radio.error[0] && !radio.connecting;
+      if (!radio.playing) snprintf(st, sizeof st, "stopped");
+      else if (!audio.live) snprintf(st, sizeof st, "%s", failed ? "no signal" : "tuning...");
+      else snprintf(st, sizeof st, "RADIO");
+      if (audio.live) {
+        radioMast(0, 23, now);
+        g.drawStr(20, 32, st);
+      } else {
+        // "tuning" with dots that come one by one.
+        if (radio.playing && !failed) st[6 + (now / 400) % 4] = 0;
+        g.drawStr(0, 32, st);
+      }
+      if (radio.codec[0] && audio.live) {
+        if (radio.bitrate) snprintf(cb, sizeof cb, "%s %luk", radio.codec, (unsigned long)radio.bitrate);
+        else snprintf(cb, sizeof cb, "%s", radio.codec);
+        g.drawStr(128 - g.getStrWidth(cb), 32, cb);
+      }
+      return drawPlayingRest(now);
+    }
     uint32_t pos = positionMs() / 1000, dur = host.durMs / 1000;
+    if (host.state != Playing && host.state != Paused && audio.live) {
+      if ((now / 600) % 2) g.drawDisc(3, 28, 2);
+      g.drawStr(9, 32, "LIVE");
+      return drawPlayingRest(now);
+    }
     snprintf(a, sizeof a, "%lu:%02lu", (unsigned long)(pos / 60), (unsigned long)(pos % 60));
     g.drawStr(0, 32, a);
     if (dur > 0) {
@@ -194,11 +255,22 @@ struct Vfd {
     } else if (host.state == Paused) {
       g.drawStr(40, 32, "paused");
     }
+    drawPlayingRest(now);
+  }
 
-    // Spectrum (16 bands x 6 px) over the worn area at the bottom.
-    audio.spectrum();
+  /** Spectrum, volume and clock: the lower part of "now playing". */
+  void drawPlayingRest(uint32_t now) {
+
+    // Spectrum (16 bands x 6 px) over the worn area at the bottom (computed once per frame in frame()).
+    // Automatic range as in the big spectrum: the loudest band sets the top and comes down slowly, so the
+    // bars move instead of standing at three quarters.
+    static float top = 0.5f;
+    float mx = 0;
+    for (int i = 0; i < Bands; i++) mx = max(mx, audio.bands[i]);
+    top = max(max(mx, top - 0.0015f), 0.25f);
     for (int i = 0; i < Bands; i++) {
-      int h = (int)(audio.bands[i] * 24);
+      float v = audio.live ? constrain((audio.bands[i] - (top - 0.4f)) / 0.42f, 0.0f, 1.0f) : 0;
+      int h = (int)(v * 24);
       if (h > 0) g.drawBox(i * 6, 64 - h, 5, h);
     }
 
@@ -211,6 +283,34 @@ struct Vfd {
     clockText(c, sizeof c, false);
     g.drawStr(100, 62, c);
   }
+
+  /** Title and artist in one small line on top, for the VU and clock views. */
+  void titleLine(uint32_t now, int y) {
+    static uint32_t since = 0;
+    static char last[200];
+    char t[200], title[100], sub[100], line[200];
+    currentTitle(t, sizeof t);
+    splitTitle(t, title, sizeof title, sub, sizeof sub);
+    if (sub[0]) snprintf(line, sizeof line, "%s \xC2\xB7 %s", title, sub);
+    else snprintf(line, sizeof line, "%s", title);
+    g.setFont(u8g2_font_5x8_tf);
+    marquee(line, y, now, since, last, sizeof last);
+  }
+
+  void drawBigClock(uint32_t now) {
+    char c[12];
+    clockText(c, sizeof c, false);
+    g.setFont(u8g2_font_logisoso28_tn);
+    g.drawStr((128 - g.getStrWidth(c)) / 2, 34, c);
+    titleLine(now, 50);
+    // A thin level bar under it, in dB (-40 .. 0 dBFS): it breathes with the music instead of standing full.
+    float db = 20 * log10f(max(audio.blockL, audio.blockR) + 1e-6f);
+    float target = audio.live ? constrain((db + 40) / 40, 0.0f, 1.0f) : 0;
+    levelBar = target > levelBar ? target : levelBar - 0.03f;
+    int w = (int)(max(0.0f, levelBar) * 128);
+    if (w > 1) g.drawBox((128 - w) / 2, 58, w, 3);
+  }
+  float levelBar = 0;
 
   void drawVolume() {
     char v[8];
@@ -233,13 +333,15 @@ struct Vfd {
     clockText(c, sizeof c, false);
     g.setFont(u8g2_font_logisoso28_tn);
     int w = g.getStrWidth(c);
-    g.drawStr((128 - w) / 2, 38, c);
+    int dx = (int)((now / 180000) % 5) * 2 - 4;   // -4..+4 px every 3 minutes, centred text never clipped
+    g.drawStr((128 - w) / 2 + dx, 38, c);
     g.setFont(u8g2_font_5x8_tf);
     // Without verpixeld: the address to enter there (Settings -> Audio -> Panels).
     char line[40];
-    if (millis() - host.lastSeen < 5000) snprintf(line, sizeof line, "verpixeld");
+    if (radio.source == SRC_RADIO) snprintf(line, sizeof line, "Radio %s", radio.playing ? radio.station : "off");
+    else if (millis() - host.lastSeen < 5000) snprintf(line, sizeof line, "verpixeld");
     else snprintf(line, sizeof line, "%s", WiFi.localIP().toString().c_str());
-    g.drawStr((128 - g.getStrWidth(line)) / 2, 54, line);
+    g.drawStr(max(0, (128 - g.getStrWidth(line)) / 2 + dx), 54, line);
   }
 
   void drawLines(const char *a, const char *b, const char *c) {
@@ -251,14 +353,148 @@ struct Vfd {
     g.drawUTF8(0, 50, c);
   }
 
-  /** Moves the whole picture right by dx pixels (0..2): idle pictures wander to spare the glass. */
-  void shift(int dx) {
-    if (dx <= 0) return;
-    uint8_t *buf = g.getBufferPtr();
-    for (int p = 0; p < 8; p++) {
-      memmove(buf + p * 128 + dx, buf + p * 128, 128 - dx);
-      memset(buf + p * 128, 0, dx);
+  /** A small bell (9 x 8 px, top left at x, y), swung by -1, 0 or 1 px at the bottom. */
+  void bell(int x, int y, int swing) {
+    g.drawPixel(x + 4, y);
+    g.drawLine(x + 2, y + 1, x + 6, y + 1);
+    g.drawBox(x + 1 + (swing > 0), y + 2, 7 - (swing != 0), 3);
+    g.drawLine(x + swing, y + 5, x + 8 + swing, y + 5);
+    g.drawPixel(x + 4 + swing * 2, y + 7);
+  }
+
+  /** "Thu 3 Dec", or "" while the date is not known. */
+  static void dateText(char *out, size_t n) {
+    static const char *const Wd[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *const Mo[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    struct tm t;
+    if (!localTm(t)) { out[0] = 0; return; }
+    snprintf(out, n, "%s %d %s", Wd[t.tm_wday], t.tm_mday, Mo[t.tm_mon]);
+  }
+
+  /**
+   * Standby: a big clock, the date and the next alarm, dim. The whole group wanders slowly over the glass
+   * (a new place every 2 minutes, always fully inside), so no dot burns while the board sleeps for days.
+   */
+  void drawStandby(uint32_t now) {
+    char c[12], d[24], a[12];
+    clockText(c, sizeof c, false);
+    dateText(d, sizeof d);
+    alarmClock.nextText(a, sizeof a);
+    g.setFont(u8g2_font_logisoso28_tn);
+    int w = g.getStrWidth(c);
+    uint32_t h = hash32(now / 120000);
+    int x = (int)(h % (uint32_t)(128 - w + 1));
+    int y = 31 + (int)((h >> 8) % 12);           // baseline 31..42: the date and alarm still fit below
+    g.drawStr(x, y, c);
+    // Under it: "Thu 3 Dec", and a bell with the next alarm if one is on.
+    g.setFont(u8g2_font_5x8_tf);
+    int dw = g.getStrWidth(d);
+    int lw = dw + (a[0] ? (d[0] ? 8 : 0) + 11 + g.getStrWidth(a) : 0);
+    int lx = constrain(x + (w - lw) / 2, 0, 128 - lw);
+    g.drawStr(lx, y + 14, d);
+    if (a[0]) {
+      int bx = lx + dw + (d[0] ? 8 : 0);
+      bell(bx, y + 7, 0);
+      g.drawStr(bx + 11, y + 14, a);
     }
+  }
+
+  /** The alarm rings: a big swinging bell, the time, and what the knob does. */
+  void drawRinging(uint32_t now) {
+    char c[12], t[24];
+    clockText(c, sizeof c, false);
+    int swing = ((now / 250) % 4 == 1) ? 1 : ((now / 250) % 4 == 3) ? -1 : 0;
+    // Big bell (2x the small one, drawn by scaling the shape).
+    int bx = 6 + swing * 2, by = 6;
+    g.drawDisc(bx + 12, by + 2, 2);
+    g.drawRBox(bx + 4, by + 4, 17, 14, 6);
+    g.drawBox(bx + 1, by + 16, 23, 3);
+    g.drawDisc(bx + 12 + swing * 3, by + 22, 2);
+    g.setFont(u8g2_font_logisoso28_tn);
+    g.drawStr(128 - g.getStrWidth(c), 34, c);
+    g.setFont(u8g2_font_5x8_tf);
+    snprintf(t, sizeof t, "Alarm %d", alarmClock.ringingIdx + 1);
+    g.drawStr(0, 44, t);
+    g.drawStr(0, 54, "click: snooze 9 min");
+    g.drawStr(0, 63, "hold: off   turn: volume");
+  }
+
+  /**
+   * A new station: a dial as on an old tuner for 1.8 s, its needle gliding to the station's place (a place
+   * made from the name, the same every time), the name above it.
+   */
+  void drawTuning(uint32_t now) {
+    static float needle = 64;
+    static char lastName[48];
+    static float from = 64;
+    static uint32_t since = 0;
+    uint32_t h = 2166136261u;   // FNV-1a of the name
+    for (const char *p = radio.station; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+    float target = 8 + (float)(h % 113);
+    if (strcmp(lastName, radio.station) != 0) {
+      snprintf(lastName, sizeof lastName, "%s", radio.station);
+      from = needle;
+      since = now;
+    }
+    float k = min(1.0f, (now - since) / 1100.0f);
+    k = 1 - (1 - k) * (1 - k) * (1 - k);         // eases out
+    needle = from + (target - from) * k;
+
+    g.setFont(u8g2_font_7x13B_tf);
+    int w = g.getUTF8Width(radio.station);
+    g.drawUTF8(w <= 128 ? (128 - w) / 2 : 0, 13, radio.station);
+    // Scale: 87.5 .. 108 as on an FM dial, a tick every 4 px, a long one with a number every 20.
+    g.setFont(u8g2_font_4x6_tf);
+    for (int x = 4, i = 0; x <= 124; x += 4, i++) {
+      bool big = i % 5 == 0;
+      g.drawVLine(x, big ? 40 : 43, big ? 7 : 4);
+      if (big) {
+        char n[6];
+        snprintf(n, sizeof n, "%d", 88 + i / 5 * 4);
+        int nx = x - g.getStrWidth(n) / 2;
+        if (nx >= 0 && nx + g.getStrWidth(n) <= 128) g.drawStr(nx, 37, n);
+      }
+    }
+    g.drawHLine(0, 47, 128);
+    int nx = (int)(needle + 0.5f);
+    g.drawVLine(nx, 26, 28);
+    g.drawVLine(nx + 1, 26, 28);
+    g.setFont(u8g2_font_5x8_tf);
+    if (!audio.live) {
+      char t[12] = "tuning...";
+      t[6 + (now / 300) % 4] = 0;   // the dots come one by one
+      g.drawStr((128 - g.getStrWidth("tuning...")) / 2, 63, t);
+    }
+  }
+
+  /** Clears the not yet lit pixels: frac 0 nothing shows, 1 all; a fixed random order (seed). */
+  void dissolve(float frac, uint32_t seed) {
+    if (frac >= 1) return;
+    uint32_t lim = (uint32_t)(frac * 1024);
+    uint8_t *buf = g.getBufferPtr();
+    for (int i = 0; i < 1024; i++) {
+      uint8_t keep = 0;
+      for (int b = 0; b < 8; b++)
+        if ((hash32(seed + i * 8 + b) & 1023) < lim) keep |= 1 << b;
+      buf[i] &= keep;
+    }
+  }
+
+  /** A scene with the title (scrolling) and the clock in the strip on top. */
+  void drawSceneView(int scene, uint32_t now) {
+    drawScene(g, scene, now);
+    g.setDrawColor(0);
+    g.drawBox(0, 0, 128, 9);
+    g.setDrawColor(1);
+    char c[8];
+    clockText(c, sizeof c, false);
+    g.setFont(u8g2_font_5x8_tf);
+    int cw = g.getStrWidth(c);
+    g.drawStr(128 - cw, 7, c);
+    g.setClipWindow(0, 0, 128 - cw - 4, 9);
+    titleLine(now, 7);
+    g.setMaxClipWindow();
   }
 
   void frame(uint32_t now);
@@ -270,17 +506,23 @@ struct Vfd {
   uint32_t splashUntil = 0;
   void startTask() {
     splashUntil = millis() + 2500;
-    xTaskCreatePinnedToCore(task, "vfd", 8192, nullptr, 1, &g_vfdTask, 1);
+    // Priority 2, as the radio decoder on the same CPU: they share it instead of the display waiting.
+    xTaskCreatePinnedToCore(task, "vfd", 8192, nullptr, 2, &g_vfdTask, 1);
   }
 };
 static Vfd vfd;
+
+#include "Views.h"
+#include "Scenes.h"
 
 extern bool g_apMode;
 extern char g_apName[];
 
 void Vfd::task(void *) {
   uint32_t repairAt = 0;
+  esp_task_wdt_add(nullptr);
   for (;;) {
+    esp_task_wdt_reset();
     uint32_t now = millis();
     if (cfg.vfd && vfd.ready) {
       vfd.frame(now);
@@ -296,35 +538,98 @@ void Vfd::task(void *) {
 
 void Vfd::frame(uint32_t now) {
   g.clearBuffer();
-  bool playing = audio.live || host.state == Playing;
+  bool playing = audio.live || (radio.source == SRC_RADIO ? radio.playing : host.state == Playing);
   static uint32_t lastActive = 0;
   if (playing || g_volumeOverlay) lastActive = now;
   bool idle = now - lastActive > 5000;
 
-  if ((int32_t)(now - splashUntil) < 0) {
+  // The spectrum once per frame: for the spectrum view, and for the wall visualizer if verpixeld runs it.
+  if (audio.live) {
+    audio.spectrum();
+    sendWallSpectrum();
+  }
+  int level = cfg.vfdBright;   // 0 brightest .. 15 darkest
+  bool splash = (int32_t)(now - splashUntil) < 0;
+
+  if (splash) {
+    // Glow-on as a tube that warms up: the letters come up dot by dot, the light rises and flickers twice.
     g.setFont(u8g2_font_helvB12_tf);
     g.drawStr((128 - g.getStrWidth("verpixeld")) / 2, 30, "verpixeld");
     g.setFont(u8g2_font_6x10_tf);
     g.drawStr((128 - g.getStrWidth("speaker " FW_VERSION)) / 2, 46, "speaker " FW_VERSION);
+    uint32_t t = now - (splashUntil - 2500);
+    dissolve(t / 1000.0f, 0x51A5);
+    level = max<int>(level, 15 - (int)(t / 80));
+    if ((t > 300 && t < 360) || (t > 620 && t < 660)) level = 15;
   } else if (g_apMode) {
     drawLines("Wi-Fi set-up", g_apName, "open 192.168.4.1");
-  } else if (WiFi.status() != WL_CONNECTED) {
+  } else if (WiFi.status() != WL_CONNECTED && !g_standby) {
     drawLines("Wi-Fi ...", cfg.ssid.c_str(), "BOOT 3 s at start: set-up");
   } else if (g_volumeOverlay && now - g_volumeShownAt < 1500) {
     drawVolume();
+    lastActive = now;
+  } else if (alarmClock.ringing) {
+    drawRinging(now);
+    // Brighter with the sound: from dim to the set level within the first minute.
+    uint32_t t0 = now - alarmClock.ringStart;
+    level = max<int>(level, 14 - (int)(t0 / 4000));
+    lastActive = now;
+    idle = false;
+  } else if (g_standby) {
+    g_volumeOverlay = false;
+    drawStandby(now);
+    level = max(level + 9, 12);
+  } else if (menuDraw(now)) {
+    lastActive = now;
+    idle = false;
   } else {
     g_volumeOverlay = false;
-    if (idle) drawIdle(now);
-    else drawPlaying(now);
+    uint32_t tuned = radio.tunedAt;
+    if (radio.source == SRC_RADIO && radio.playing && tuned && now - tuned < 1800) {
+      drawTuning(now);
+      idle = false;
+    } else if (idle) {
+      if (cfg.idleStars) {
+        char c[8];
+        clockText(c, sizeof c, false);
+        viewStars(g, now, c);
+      } else {
+        drawIdle(now);
+      }
+    } else if (cfg.view >= FirstScene && cfg.view < FirstScene + SceneCount) {
+      // Scenes change by themselves every n minutes if set; each change dissolves in.
+      int scene = cfg.view - FirstScene;
+      static int shownScene = -1;
+      static uint32_t sceneSince = 0;
+      if (cfg.sceneMin) scene = (scene + now / (cfg.sceneMin * 60000u)) % SceneCount;
+      if (scene != shownScene) { shownScene = scene; sceneSince = now; }
+      drawSceneView(scene, now);
+      if (now - sceneSince < 700) dissolve((now - sceneSince) / 700.0f, 0xC0FFEE + scene);
+    } else {
+      switch (cfg.view) {
+        case 1: viewVu(g, now); break;
+        case 2: viewLevel(g, now); break;
+        case 3: viewSpectrum(g, now); break;
+        case 4: viewScope(g, now); break;
+        case 5: viewGonio(g, now); break;
+        case 6: drawBigClock(now); break;
+        default: drawPlaying(now); break;
+      }
+    }
   }
+  drawToast(now);
 
-  // Idle: dimmer, and the picture wanders by a pixel every 3 minutes.
-  if (idle && !g_apMode) shift((now / 180000) % 3);
+  // No shifting of the whole picture against burn-in: it pushed the last column of text off the right edge.
+  // The idle and standby pictures move by themselves instead.
 
-  // Brightness: own setting, darker when verpixeld dims the panels with the wall, darker again when idle.
-  int level = cfg.vfdBright;
-  if (host.panelBright != 0xFF && host.panelBright <= 100) level += (100 - host.panelBright) * 15 / 100;
-  if (idle) level += 6;
+  // Brightness: own setting, darker when verpixeld dims the panels with the wall, darker again when idle
+  // and at night (22:00 to 7:00).
+  if (!splash) {
+    if (host.panelBright != 0xFF && host.panelBright <= 100) level += (100 - host.panelBright) * 15 / 100;
+    if (idle && !g_standby && !alarmClock.ringing) level += 6;
+    struct tm t;
+    if (cfg.nightDim && !alarmClock.ringing && localTm(t) && (t.tm_hour >= 22 || t.tm_hour < 7)) level += 5;
+  }
   level = constrain(level, 0, 15);
   if (level != shownBright) cmd(0x40 | level), shownBright = level;
   flush(false);

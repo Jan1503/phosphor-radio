@@ -1,4 +1,9 @@
-// Audio: PixTone datagrams -> stereo ring -> adaptive jitter cushion -> volume -> I2S (MAX98357A).
+// Player: PixTone datagrams (or the internet radio's decoder) -> stereo ring -> adaptive jitter cushion ->
+// tone, volume -> I2S (MAX98357A, PCM5102A).
+//
+// The radio (Radio.h) writes decoded sound with pushFrames(): it waits while the ring is full, so the ring
+// paces the decoder; no drift correction then (the decoder follows the I2S clock). The I2S clock follows the
+// source: 48 kHz for verpixeld, the stream's rate (mostly 44.1 kHz) for the radio.
 //
 // Stereo (default): two MAX98357A in parallel on BCLK/LRC/DIN; each picks its channel by the voltage on
 // its own SD pin (> 1.4 V left, 0.77..1.4 V right, below that the (L+R)/2 mix), wired at the amps.
@@ -16,7 +21,7 @@
 #pragma once
 #include <math.h>
 
-static const int SampleRate = 48000;
+static const int SampleRate = 48000;           // verpixeld's rate; the radio sets its own
 static const int PacketFrames = 360;            // 7.5 ms
 static const int RingBits = 15;                 // 32768 stereo frames = 682 ms
 static const uint32_t RingSize = 1u << RingBits;
@@ -24,9 +29,42 @@ static const uint32_t RingMask = RingSize - 1;
 static const int BlockFrames = 240;             // 5 ms per I2S write
 static const int FftSize = 512;
 static const int Bands = 16;
+static const int Bands32 = 32;
+static const int ScopeLen = 512;                // stereo frames kept for the scope and the goniometer
 
-struct Audio {
-  uint32_t ring[RingSize];                      // one frame: left in the low half, right in the high half
+/** One second-order filter (transposed direct form II), two channels. */
+struct Biquad {
+  float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+  float z1[2] = {0, 0}, z2[2] = {0, 0};
+  bool on = false;
+  inline float run(float x, int ch) {
+    float y = b0 * x + z1[ch];
+    z1[ch] = b1 * x - a1 * y + z2[ch];
+    z2[ch] = b2 * x - a2 * y;
+    return y;
+  }
+  /** RBJ shelving filter: low (high = false) or high shelf at f Hz, gain in dB, slope 1. */
+  void shelf(bool high, float f, float db, float fs) {
+    on = db != 0;
+    if (!on) return;
+    float A = powf(10, db / 40), w = 2 * PI * f / fs, c = cosf(w), s = sinf(w);
+    float alpha = s / 2 * sqrtf(2), sq = 2 * sqrtf(A) * alpha;
+    float B0, B1, B2, A0, A1, A2;
+    if (!high) {
+      B0 = A * ((A + 1) - (A - 1) * c + sq); B1 = 2 * A * ((A - 1) - (A + 1) * c); B2 = A * ((A + 1) - (A - 1) * c - sq);
+      A0 = (A + 1) + (A - 1) * c + sq;      A1 = -2 * ((A - 1) + (A + 1) * c);    A2 = (A + 1) + (A - 1) * c - sq;
+    } else {
+      B0 = A * ((A + 1) + (A - 1) * c + sq); B1 = -2 * A * ((A - 1) + (A + 1) * c); B2 = A * ((A + 1) + (A - 1) * c - sq);
+      A0 = (A + 1) - (A - 1) * c + sq;      A1 = 2 * ((A - 1) - (A + 1) * c);     A2 = (A + 1) - (A - 1) * c - sq;
+    }
+    b0 = B0 / A0; b1 = B1 / A0; b2 = B2 / A0; a1 = A1 / A0; a2 = A2 / A0;
+  }
+};
+
+struct Player {
+  // One frame: left in the low half, right in the high half. 128 KB: in PSRAM where there is some (the
+  // internal RAM is wanted by Wi-Fi, TLS and the radio decoder), else from the internal heap at the start.
+  uint32_t *ring = nullptr;
   volatile uint32_t w = 0, r = 0;               // write (receiver) and read (player) positions
   volatile bool flushReq = false;
   volatile uint32_t flushTo = 0;                // where the new stream starts in the ring
@@ -51,20 +89,82 @@ struct Audio {
   I2SClass i2s;
   bool ampOn = false;
   uint32_t silentSince = 0;
+  // Bass and treble (shelves at 150 Hz and 6 kHz), balance; set from the menu, worked in by the player.
+  Biquad lowShelf, highShelf;
+  volatile bool eqDirty = true;
+  float balL = 1, balR = 1, headroom = 1;
+  volatile float blockL = 0, blockR = 0;        // peak of the last block per channel (before the volume), VU
+  volatile float rmsL = 0, rmsR = 0;            // RMS of the last block per channel (before the volume)
+  int16_t scopeL[ScopeLen], scopeR[ScopeLen];   // the last frames per channel (before the volume)
+  volatile uint32_t scopePos2 = 0;
+  float bands32[Bands32];                       // 0..1, 32 log bands, for the full-screen spectrum
   volatile uint8_t toneChannel = 0;             // test tone: 1 left, 2 right, 3 both
   volatile uint32_t toneUntil = 0;
+  volatile float toneAmp = 4000;                // the test tone is quiet; the alarm beep louder
   uint32_t tonePhase = 0;
 
   /** 1 kHz on one channel for 3 s, to tell the two amps apart. */
-  void tone(uint8_t channel) { toneChannel = channel; toneUntil = millis() + 3000; }
+  void tone(uint8_t channel) { toneAmp = 4000; toneChannel = channel; toneUntil = millis() + 3000; }
 
-  uint16_t fillMs() const { return (uint16_t)((w - r) * 1000u / SampleRate); }
+  volatile uint32_t rate = SampleRate;          // what I2S runs at now
+  volatile uint32_t wantRate = SampleRate;      // what the source needs; the player switches
+  volatile bool paced = false;                  // the radio fills the ring (waits when full): no drift fix
+  static const uint16_t PacedTargetMs = 250;    // cushion for the radio: its own buffer holds seconds
+  volatile bool pushAbort = false;              // ends a pushFrames() that waits
+  volatile uint32_t pushed = 0;                 // frames the radio gave (to check its real rate)
+
+  uint16_t fillMs() const { return (uint16_t)((uint64_t)(w - r) * 1000u / rate); }
+
+  /** Changes the source: drops what is in the ring, sets the rate and the pacing. */
+  void switchSource(bool radio, uint32_t newRate) {
+    paced = radio;
+    wantRate = newRate;
+    flushTo = w;
+    flushReq = true;
+    live = false;
+    haveBase = false;
+    streamStart = millis();
+    if (!radio) targetMs = cfg.cushionStart;
+  }
+
+  /**
+   * Decoded sound from the radio: stereo s16 frames, appended at w. Waits (up to 400 ms) while the ring
+   * holds more than the cushion plus 60 ms: that paces the decoder. false = given up (aborted, stuck player).
+   */
+  bool pushFrames(const int16_t *pcm, uint32_t frames) {
+    uint32_t cap = (uint32_t)(PacedTargetMs + 60) * rate / 1000;
+    uint32_t t0 = millis();
+    while (true) {
+      if (pushAbort || !paced) return false;
+      uint32_t rd = flushReq ? flushTo : r;
+      if (w - rd + frames <= cap) break;
+      if (millis() - t0 > 400) { overruns++; return false; }
+      vTaskDelay(pdMS_TO_TICKS(4));
+    }
+    uint32_t pos = w;
+    for (uint32_t i = 0; i < frames; i++)
+      ring[(pos + i) & RingMask] = (uint16_t)pcm[2 * i] | ((uint32_t)(uint16_t)pcm[2 * i + 1] << 16);
+    w = pos + frames;
+    pushed += frames;
+    uint32_t now = millis();
+    if (!live) streamStart = now;
+    lastPacket = now;
+    live = true;
+    return true;
+  }
 
   void begin() {
+    ring = (uint32_t *)heap_caps_calloc(RingSize, sizeof(uint32_t),
+                                        psramFound() ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!ring) { Serial.println("[audio] no memory for the ring"); delay(2000); ESP.restart(); }
     targetMs = cfg.cushionStart;
     if (!cfg.stereo) {
       pinMode(PIN_AMP_SD, OUTPUT);
       digitalWrite(PIN_AMP_SD, LOW);
+    }
+    if (PIN_DAC_MUTE >= 0) {
+      pinMode(PIN_DAC_MUTE, OUTPUT);
+      digitalWrite(PIN_DAC_MUTE, LOW);   // PCM5102A soft mute until sound comes
     }
     i2s.setPins(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DOUT);
     if (!i2s.begin(I2S_MODE_STD, SampleRate, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO))
@@ -75,7 +175,7 @@ struct Audio {
   // ---- receiver side (AsyncUDP task) ----
 
   void takePacket(const uint8_t *d, size_t len) {
-    if (len < 16) return;
+    if (len < 16 || paced) return;           // the radio plays: verpixeld's sound is not wanted now
     uint32_t seq, sample;
     uint16_t flags;
     memcpy(&seq, d + 4, 4);
@@ -132,23 +232,36 @@ struct Audio {
 
   // ---- player side (own task on core 1) ----
 
-  static void playerTask(void *arg) { ((Audio *)arg)->playerLoop(); }
+  static void playerTask(void *arg) { ((Player *)arg)->playerLoop(); }
 
   void playerLoop() {
     static int16_t out[BlockFrames * 2];
+    // Watchdog: this loop runs every 5 ms; if it hangs for 10 s the board restarts (and a new firmware
+    // that hangs here goes back to the old one).
+    esp_task_wdt_add(nullptr);
     uint32_t driftAt = 0;
     int32_t driftSum = 0, driftN = 0;
     for (;;) {
+      esp_task_wdt_reset();
       uint32_t now = millis();
       if (flushReq) {
         flushReq = false;
         r = flushTo;
         buffering = true;
       }
+      if (wantRate != rate) {
+        // The source changed its rate (radio 44.1 kHz, verpixeld 48 kHz): I2S follows, the filters too.
+        uint32_t nr = wantRate;
+        if (!i2s.configureTX(nr, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO))
+          Serial.printf("[audio] I2S %lu Hz failed\n", (unsigned long)nr);
+        rate = nr;
+        eqDirty = true;
+      }
+      bool pacedNow = paced;
       if (live && now - lastPacket > 500) live = false;
 
       uint32_t fill = w - r;
-      uint32_t target = (uint32_t)targetMs * SampleRate / 1000;
+      uint32_t target = (uint32_t)(pacedNow ? PacedTargetMs : targetMs) * rate / 1000;
       bool play = false;
       if (buffering) {
         if (fill >= target && fill >= BlockFrames) buffering = false;
@@ -161,13 +274,13 @@ struct Audio {
           buffering = true;
           if (live) {
             underruns++;
-            if (now - streamStart > 3000 && targetMs < 300) targetMs = min<uint16_t>(300, targetMs + 30);
+            if (!pacedNow && now - streamStart > 3000 && targetMs < 300) targetMs = min<uint16_t>(300, targetMs + 30);
           }
         }
       }
 
       // Too much: drop from the old end, so the delay stays near the target.
-      if (play && fill > target + SampleRate * 120 / 1000) {
+      if (play && !pacedNow && fill > target + rate * 120 / 1000) {
         r = w - target;
         overruns++;
         fill = target;
@@ -175,24 +288,36 @@ struct Audio {
 
       // Drift: average the fill over a second, then drop or repeat one sample per block while it is off.
       int adjust = 0;
-      if (play) {
+      if (play && !pacedNow) {
         driftSum += (int32_t)fill - (int32_t)target;
         driftN++;
         if (now - driftAt > 1000) {
           driftAt = now;
           int32_t avg = driftN ? driftSum / driftN : 0;
           driftSum = driftN = 0;
-          int32_t tol = SampleRate * 15 / 1000;
+          int32_t tol = rate * 15 / 1000;
           drift = avg > tol ? 1 : avg < -tol ? -1 : 0;
         }
         adjust = drift;
       }
 
+      if (eqDirty) {
+        eqDirty = false;
+        lowShelf.shelf(false, 150, cfg.bass, rate);
+        highShelf.shelf(true, 6000, cfg.treble, rate);
+        // A boost would clip loud passages: take the largest boost off first.
+        int boost = max(0, (int)max(cfg.bass, cfg.treble));
+        headroom = powf(10, -boost / 20.0f);
+        balL = cfg.balance > 0 ? 1 - cfg.balance / 10.0f : 1;
+        balR = cfg.balance < 0 ? 1 + cfg.balance / 10.0f : 1;
+      }
+
       // Gain glides to the wanted level (no clicks when the volume jumps).
       uint8_t vol = effectiveVolume();
       int32_t want = effectiveMute() ? 0 : (int32_t)(32768.0f * powf(vol / 100.0f, 2.0f));
-      float peak = 0;
+      float peak = 0, pkL = 0, pkR = 0, sqL = 0, sqR = 0;
       bool stereo = cfg.stereo;
+      bool eq = lowShelf.on || highShelf.on;
       uint8_t toneCh = (int32_t)(now - toneUntil) < 0 ? toneChannel : 0;
       for (int i = 0; i < BlockFrames; i++) {
         int16_t l = 0, rr = 0;
@@ -205,11 +330,30 @@ struct Audio {
           scope[scopePos++ & (FftSize - 1)] = (int16_t)(((int32_t)l + rr) >> 1);
         }
         gainQ15 += (want - gainQ15) / 64;
-        int32_t vl = ((int32_t)l * gainQ15) >> 15, vr = ((int32_t)rr * gainQ15) >> 15;
+        float fl = l, fr = rr;
+        if (eq) {
+          fl *= headroom;
+          fr *= headroom;
+          if (lowShelf.on) { fl = lowShelf.run(fl, 0); fr = lowShelf.run(fr, 1); }
+          if (highShelf.on) { fl = highShelf.run(fl, 0); fr = highShelf.run(fr, 1); }
+        }
+        fl *= balL;
+        fr *= balR;
+        if (fabsf(fl) > pkL) pkL = fabsf(fl);
+        if (fabsf(fr) > pkR) pkR = fabsf(fr);
+        sqL += fl * fl;
+        sqR += fr * fr;
+        if (play) {
+          uint32_t sp = scopePos2++ & (ScopeLen - 1);
+          scopeL[sp] = (int16_t)constrain((int32_t)fl, -32767, 32767);
+          scopeR[sp] = (int16_t)constrain((int32_t)fr, -32767, 32767);
+        }
+        int32_t vl = constrain((int32_t)(fl * gainQ15 / 32768.0f), -32767, 32767);
+        int32_t vr = constrain((int32_t)(fr * gainQ15 / 32768.0f), -32767, 32767);
         if (!stereo) vl = vr = (vl + vr) >> 1;
         if (toneCh) {
           // A quiet 1 kHz test tone, whatever the volume, on the chosen channel only.
-          int16_t t = (int16_t)(4000.0f * sinf(2 * PI * (tonePhase++ % 48) / 48.0f));
+          int16_t t = (int16_t)(toneAmp * sinf(2 * PI * 1000.0f * (tonePhase++ % rate) / rate));
           vl = (toneCh & 1) ? t : 0;
           vr = (toneCh & 2) ? t : 0;
         }
@@ -219,7 +363,22 @@ struct Audio {
         out[2 * i + 1] = (int16_t)vr;
       }
       levelPeak = levelPeak * 0.9f + peak * 0.1f;
+      blockL = pkL / 32768.0f;
+      blockR = pkR / 32768.0f;
+      rmsL = sqrtf(sqL / BlockFrames) / 32768.0f;
+      rmsR = sqrtf(sqR / BlockFrames) / 32768.0f;
+      if (!play) memset(scopeL, 0, sizeof scopeL), memset(scopeR, 0, sizeof scopeR);
 
+      // PCM5102A line out: soft mute after 2 s of silence, like the amp.
+      if (PIN_DAC_MUTE >= 0) {
+        static bool dacOn = false;
+        static uint32_t dacSilent = 0;
+        if (play || toneCh) { dacSilent = 0; if (!dacOn) { digitalWrite(PIN_DAC_MUTE, HIGH); dacOn = true; } }
+        else if (dacOn) {
+          if (!dacSilent) dacSilent = now;
+          else if (now - dacSilent > 2000) { digitalWrite(PIN_DAC_MUTE, LOW); dacOn = false; }
+        }
+      }
       // Mono with one amp: amplifier off after 2 s of silence (no hiss), on before the first sound.
       // Stereo: the SD pins are wired at the amps to pick the channel; GPIO 7 stays out of it.
       if (!stereo) {
@@ -264,6 +423,25 @@ struct Audio {
       float level = constrain((db + 45.0f) / 55.0f, 0.0f, 1.0f);
       bands[b] = level > bands[b] ? level : bands[b] * 0.85f;   // fast up, slow fall
     }
+    // 32 bands, log spaced from about 50 Hz to 16 kHz; each band at least one bin of its own.
+    static uint16_t e32[Bands32 + 1];
+    if (!e32[Bands32]) {
+      float lo = 50 / 93.75f, hi = 16000 / 93.75f;
+      for (int i = 0; i <= Bands32; i++) e32[i] = (uint16_t)(lo * powf(hi / lo, i / (float)Bands32) + 0.5f);
+      e32[0] = max<uint16_t>(1, e32[0]);
+      for (int i = 1; i <= Bands32; i++) if (e32[i] <= e32[i - 1]) e32[i] = e32[i - 1] + 1;
+    }
+    for (int b = 0; b < Bands32; b++) {
+      float m = 0;
+      for (int k = e32[b]; k < e32[b + 1] && k < FftSize / 2; k++) {
+        float v = sqrtf(re[k] * re[k] + im[k] * im[k]);
+        if (v > m) m = v;
+      }
+      // Higher bands carry less energy in music: tilt them up a little (3 dB per octave).
+      float db = 20.0f * log10f(m + 1e-6f) + 3.0f * log2f((e32[b] + 1) / 2.0f);
+      float level = constrain((db + 42.0f) / 54.0f, 0.0f, 1.0f);
+      bands32[b] = level > bands32[b] ? level : bands32[b] * 0.82f;
+    }
   }
 
   static void fft(float *re, float *im, int n) {
@@ -291,7 +469,7 @@ struct Audio {
     }
   }
 };
-static Audio audio;
+static Player audio;
 
 // ---- volume from the board (encoder, web page, serial) ----
 // One volume for the board: verpixeld reads it from /status and gives it to the other panels; its own

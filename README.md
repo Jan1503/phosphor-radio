@@ -1,8 +1,32 @@
-# verpixeld speaker (ESP32-S3-Zero)
+# verpixeld speaker and radio (ESP32-S3-N16R8 / ESP32-S3-Zero)
 
 A small Wi-Fi speaker for verpixeld: PixTone sound in stereo on two MAX98357A (or mono on one), an optional
 Noritake GU128X64-800B VFD for title, artist, time, spectrum, volume and clock, and a rotary encoder. verpixeld treats it like every audio
 panel; it reports `"screen":1` (or 0 without the VFD), so verpixeld sends it no pictures, covers or lists.
+
+## Boards
+
+One firmware for two boards; the build picks the pins (`Board.h`): with octal PSRAM (`PSRAM=opi`) it is the
+**ESP32-S3-N16R8** DevKitC-1 style board (16 MB flash, 8 MB PSRAM, U.FL antenna socket on the module), else
+the **ESP32-S3-Zero**.
+
+| Function | N16R8 GPIO | S3-Zero GPIO |
+|---|---|---|
+| Encoder CLK / DT / SW | 16 / 17 / 18 | 1 / 2 / 3 |
+| I2S BCLK / LRC / DOUT (MAX98357A and PCM5102A in parallel) | 4 / 5 / 6 | 4 / 5 / 6 |
+| MAX98357A SD (mono with one amp only) | 7 | 7 |
+| PCM5102A XSMT (soft mute; SCK, FMT to GND) | 15 | - (XSMT to 3V3) |
+| VFD SCK / RXD / /CSS / C/D / /RESET (via level shifter) | 9 / 10 / 11 / 12 / 13 | same |
+| RGB LED | 48 | 21 |
+| optional keys: source / favorite (to GND) | 1 / 2 | - |
+
+On the N16R8 use the USB-C marked **USB** (native) for flashing and the serial console. GPIO 35-37 are the
+octal PSRAM; leave them alone.
+
+**Safe updates:** a new firmware (Wi-Fi or USB) runs on probation; only after 60 s with the sound and display
+tasks alive (watchdog), Wi-Fi connected and more than 24 KB of internal RAM free is it kept ("fw": "confirmed" in `/status`). A crash or hang before that and the board
+starts the firmware before again. Info in the menu shows the last start reason (power, crash, watchdog,
+brown-out) and free memory.
 
 ## Wiring (ESP32-S3-Zero, top view, USB-C up)
 
@@ -43,18 +67,102 @@ shows the address while verpixeld has not been seen.
 
 ## Use
 
+**Now playing**
+
 | Encoder | Action |
 |---|---|
 | turn | volume (2 per detent, 4 when turned quickly) |
-| press | play / pause |
-| hold 0.7 s | mute on/off |
-| press + turn | next / previous |
+| click | play / pause (radio: stop / play) |
+| double click | mute on/off |
+| press + turn | next / previous (radio: next / previous favorite) |
+| hold 0.6 s | menu |
+| hold 3 s | standby |
+
+**Menu:** a carousel of big animated symbols on top (Radio, verpixeld, Alarm, Sound, Display, Setup; the
+neighbours dithered at the edges): turn slides it, click opens. Inside: turn = choose, click = open /
+switch / start, hold = back (out of the menu from the carousel). A value (bass, alarm time, ...) is edited
+in place: click, turn, click again. The menu closes after 15 s (search: 40 s).
+
+| Menu | What is in it |
+|---|---|
+| Radio (N16R8) | play/stop, Stations (favorites), Recent (the last 10), Search (letter wheel), Top Germany, Genres, save/remove the station, sleep timer |
+| verpixeld | verpixeld's favorites and radio lists, wall (layouts, on/off, visualizer, brightness), its sleep timer and alarm, playback (shuffle, repeat, remember song) |
+| Alarm | the board's two alarms: on/off, time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (last station, a favorite, a beep), volume, "Try it now" |
+| Sound | bass and treble (shelves at 150 Hz and 6 kHz, ±6 dB), balance, stereo/mono, test tone left/right |
+| Display | brightness, view (13, see below), scenes change by themselves (no, 1, 5, 15, 30 min), idle picture (stars or clock), darker at night |
+| Setup | standby, IP, Wi-Fi, buffer, verpixeld seen, firmware, restart |
+
+**Search (letter wheel):** as on old hi-fi tuners: turn = letter (OK, DEL, space, A-Z, 0-9, & - . '),
+click = take it, hold = back. 1.2 s after the last letter the board asks radio-browser.info itself and
+shows the first hit under the wheel; OK opens the list of stations found.
+
+**Alarm (board's own, from NTP):** the sound fades in over 60 s and the display gets brighter with it.
+While it rings: click = snooze 9 min, hold = off (the radio keeps playing), turn = volume. If the station
+gives no sound within 20 s (no Wi-Fi, station gone) it beeps instead. Unheard, it stops after an hour.
+**Sleep timer:** off, 15, 30, 60, 90 min; the last 30 s fade out, then standby. **Standby** (hold 3 s,
+the sleep timer, Setup): the radio stops, amp and line out are muted, the display shows a dim clock with
+the date and the next alarm, the group moving to a new place every 2 minutes. A click wakes it; the
+radio plays again if it played before.
+
+The lists come from verpixeld as `VLST`/`VLSX` (it sends them to boards with `"screen":1` too), wall,
+sleep and alarm from `VSET`; choices go back as panel keys (`VKEY`), as on the 3.5" board. With the wall
+visualizer on, the speaker sends its spectrum (`VSPC`) while it plays.
 
 LED: blue blinking = Wi-Fi set-up, blue = connecting, red = no verpixeld, green = ready, white = playing.
 
 Display: title (marquee), artist and station (verpixeld sends "Artist - Title · Station"), time and bar, spectrum from the sound that plays, volume,
-clock. Volume changes show large for 1.5 s. After 5 s without sound: a dimmed clock that moves by a pixel
-every 3 minutes (burn-in). The spectrum sits on the worn bottom area of the used glass.
+clock. Volume changes show large for 1.5 s. After 5 s without sound: a dimmed starfield with a drifting clock (or
+a plain clock drawn a few pixels elsewhere every 3 minutes). The picture itself is never shifted: that
+pushed the last column of text off the right edge. The spectrum sits on the worn bottom area of the used glass.
+At the start the letters glow up dot by dot with a short flicker, as a tube that warms up. A new radio
+station shows an FM dial for 1.8 s, its needle gliding to the station's place. From 22:00 to 7:00 the
+display is darker (Display, "Darker at night").
+
+## Internet radio (N16R8 only)
+
+The board plays internet radio on its own, without verpixeld: **Source** at the top of the menu switches
+between verpixeld and Radio (the web page has the same two buttons). The radio uses the same sound path as
+verpixeld (bass, treble, balance, volume, line out, all views); while it plays, verpixeld's sound is
+ignored. Switching back to verpixeld stops the radio.
+
+| Radio menu | What it does |
+|---|---|
+| Stations | your favorites (up to 40); click plays |
+| Top Germany | the 40 most-played German stations from radio-browser.info |
+| Genres | pop, rock, jazz, classical, electronic, chillout, hip-hop, 80s, news, oldies (radio-browser.info) |
+| Stop / Play | the station that was chosen last |
+| Save station / Remove station | the station that plays, to or from the favorites |
+
+On the main screen with the radio: click = stop/play, press + turn = next/previous favorite. The display
+shows the song (ICY title, mostly "Artist - Title"), the station, an antenna while it plays, codec and bit
+rate. A station that played when the board went off plays again after the start, but not after a crash or a
+watchdog restart: then it stays stopped ("stopped after a ..." in Info), so a station that upsets the
+decoder cannot restart the board again and again.
+
+The web page lists the favorites (play, up, down, remove), adds a station by URL, and searches
+radio-browser.info by name (play or add). It starts with eight German stations (Deutschlandfunk, NDR 2,
+N-JOY, 1LIVE, SWR3, Radio Bob, FluxFM, Radio Paradise); they are saved in NVS once you change the list.
+
+Decoder: [ESP32-audioI2S](https://github.com/schreibfaul1/ESP32-audioI2S) 3.0.13 (MP3, AAC and AAC+, FLAC,
+Opus, Vorbis; HTTP and HTTPS; M3U/PLS playlists, HLS). Its input buffer (600 KB, 40 s of 128 kbit/s) lives
+in PSRAM, so a Wi-Fi gap of several seconds is not heard. How it is wired in:
+
+- The library gets I2S port 1 without pins; `audio_process_i2s` takes every decoded block into the
+  board's own ring (`Player::pushFrames`), which waits while the ring holds more than 310 ms: the ring paces
+  the decoder. No drift correction then; the cushion is 250 ms.
+- I2S follows the stream's rate (44.1 or 48 kHz; verpixeld always 48 kHz).
+- The decoder runs on CPU 1. On CPU 0 next to Wi-Fi, an AAC+ station kept CPU 0 so busy that its idle task
+  starved and the task watchdog restarted the board (03.12.). If a station still cannot be decoded in real
+  time (more than 8 underruns in 30 s with data waiting), it is stopped: "station too heavy".
+- The 128 KB sound ring is in PSRAM: in internal RAM it left 4 KB for Wi-Fi with the radio running, and
+  Wi-Fi went deaf (connected, but no ping).
+- Measured 03.12.: MP3 128k (NDR 2, Radio Paradise 44.1 kHz), MP3 over HTTPS (Deutschlandfunk), AAC 192k,
+  Opus and AAC+ play; with an HTTPS station about 90 KB of internal RAM stay free, 135 KB without.
+
+`/radio` (GET) gives the radio's state and favorites; POST `src=v|r`, `play=1`, `stop=1`, `fav=<i>`,
+`url=...&name=...` (play), `add=1&name=...&url=...`, `del=<i>`, `move=<i>&d=-1|1`. On the serial console:
+`radio <url>`, `radio fav <n>`, `radio stop`, `radio v`, `radio top`, `radio tag:jazz`, `radio name:ndr`,
+`mem`.
 
 ## Web page and update
 
@@ -84,11 +192,41 @@ with silence so the timing holds; drift between verpixeld and the I2S clock is h
 repeating one sample per 5 ms block while the average fill is off by more than 15 ms. Wi-Fi power save is
 off. In mono with one amp, the amplifier is switched off after 2 s of silence.
 
+**Views** (full screen, levels before the volume, 0 VU = -12 dBFS RMS): two VU instruments with the VU
+scale, a heavy red zone, peak LED and a sprung needle that overshoots a hair; a deck-style LED meter with
+peak hold and a scale stretched near 0 dB; 32 spectrum columns with falling peak caps and an automatic
+range; a triggered scope with automatic gain; a goniometer with L/R levels and correlation. Idle: a
+starfield with a drifting clock.
+
+**Scenes** (views 7-12, small animated pictures in the manner of 2000s car-radio displays, own motifs drawn
+from lines and sines, with the title and the clock in a strip on top): dolphins leaping out of rolling
+waves (higher when it is loud), a flight over mountain ridges, a city at night, underwater with fish and
+bubbles, a 3D spectrum landscape on a floating horizon, a race track. "Scenes change by themselves" moves to
+the next one every n minutes, each change dissolving in.
+
+`GET /screen` returns the picture on the glass as a PBM (128x64), `/view?n=0..12` (GET or POST) switches
+the view, and `/ui?e=turn|click|double|hold|long|pressturn&d=<n>` works the knob, for screenshots and tests.
+`/alarm` (GET) gives alarms, sleep timer and standby; POST `i=<0|1>&on=&min=&days=&station=&vol=`,
+`test=<i>`, `stop=1`, `sleep=1` (next step) or `sleep=<min>`, `standby=0|1`.
+
+**Access point choice:** the board scans all channels and takes the strongest access point (the default
+took the first one found from channel 1, a far one at -85 dBm); below -75 dBm for a minute it looks again.
+
+**Wi-Fi 802.11b/g only (default, web page "Wi-Fi 802.11b/g only"):** with UniFi U7 access points the ESP32
+kept its link but received nothing for 2 to 5 s every few seconds; the access point then retried at
+falling rates and the 2.4 GHz channel went to 99 % air time. Without 802.11n (no A-MPDU aggregation) the
+same speaker lost no packet in minutes (01.12.). 54 Mbit/s is plenty for 1.5 Mbit/s of sound. The web page
+also shows the access point, channel, Wi-Fi drops with their reason, and free memory.
+
 ## Build
 
 ```powershell
+# ESP32-S3-N16R8
+arduino-cli compile --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB" --output-dir _build/verpixeld_speaker_n16r8 verpixeld_speaker
+# ESP32-S3-Zero
 arduino-cli compile --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=4M" --output-dir _build/verpixeld_speaker verpixeld_speaker
 arduino-cli upload -p COM3 --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=4M" --input-dir _build/verpixeld_speaker verpixeld_speaker
 ```
 
-Needs the U8g2 library. Opening the serial port resets the S3 (USB CDC), that is normal.
+Needs the U8g2 library; the N16R8 also ESP32-audioI2S 3.0.13 and ArduinoJson 7. USB upload works without
+pressing BOOT on the N16R8 (USB port marked USB). Opening the serial port resets the S3 (USB CDC), that is normal.
