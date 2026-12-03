@@ -100,6 +100,7 @@ struct AlarmClock {
   void enterStandby() {
     if (g_standby) return;
     if (ringing) stopRinging(false);
+    if (airplay.active) airplay.kick = true;   // the phone is let go
     radioWasPlaying = radio.source == SRC_RADIO && radio.playing;
     if (radioWasPlaying) radio.stop();
     sleepEnd = 0;

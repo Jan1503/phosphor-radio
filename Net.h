@@ -93,7 +93,7 @@ function upd(){const f=$('fw').files[0];if(!f)return;busy=true;$('msg').textCont
 fetch('/upload',{method:'POST',body:d}).then(r=>r.text()).then(t=>{$('msg').textContent=t;setTimeout(()=>{busy=false},8000)})}
 function esc(t){return String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 function rshow(r){$('srcV').style.borderColor=r.source?'#444':'#8ab';$('srcR').style.borderColor=r.source?'#8ab':'#444';
-$('rnow').textContent=r.source?`${r.playing?(r.live?'playing':'tuning'):'stopped'}: ${r.station} ${r.title?'- '+r.title:''} ${r.codec||''} ${r.bitrate?r.bitrate+' kbit/s':''} ${r.rate} Hz ${r.error?'('+r.error+')':''}`:'verpixeld plays';
+$('rnow').textContent=r.source==2?'AirPlay plays':r.source?`${r.playing?(r.live?'playing':'tuning'):'stopped'}: ${r.station} ${r.title?'- '+r.title:''} ${r.codec||''} ${r.bitrate?r.bitrate+' kbit/s':''} ${r.rate} Hz ${r.error?'('+r.error+')':''}`:'verpixeld plays';
 let h='';r.favs.forEach((f,i)=>{h+=`<label><span>${i===r.fav&&r.playing?'&#9654; ':''}${esc(f.name)}</span><span>`+
 `<button onclick="rc({fav:${i}})">&#9654;</button> <button onclick="rc({move:${i},d:-1})">&#8593;</button> `+
 `<button onclick="rc({move:${i},d:1})">&#8595;</button> <button onclick="if(confirm('Remove?'))rc({del:${i}})">&#10005;</button></span></label>`});
@@ -444,7 +444,14 @@ struct Net {
     uint8_t proto = 0;
     esp_wifi_get_protocol(WIFI_IF_STA, &proto);
     j += ",\"phy\":\"" + String((proto & WIFI_PROTOCOL_11N) ? "b/g/n" : "b/g") + "\"";
-    j += ",\"source\":\"" + String(radio.source == SRC_RADIO ? "radio" : "verpixeld") + "\"";
+    j += ",\"source\":\"" + String(radio.source == SRC_RADIO ? "radio" : radio.source == SRC_AIRPLAY ? "airplay" : "verpixeld") + "\"";
+    j += ",\"airplay\":{\"on\":" + String(airplay.available ? 1 : 0) + ",\"active\":" + String(airplay.active ? 1 : 0);
+    j += ",\"streaming\":" + String(airplay.streaming ? 1 : 0) + ",\"client\":\""; jsonEscape(j, airplay.client);
+    j += "\",\"title\":\""; jsonEscape(j, airplay.title);
+    j += "\",\"artist\":\""; jsonEscape(j, airplay.artist);
+    j += "\",\"packets\":" + String(airplay.packets) + ",\"resent\":" + String(airplay.resent);
+    j += ",\"asked\":" + String(airplay.asked) + ",\"lost\":" + String(airplay.lost) + ",\"late\":" + String(airplay.late);
+    j += ",\"bad\":" + String(airplay.badFrames) + ",\"drift\":" + String(airplay.drift) + ",\"pcm\":" + String(airplay.pcmSum) + "}";
     j += ",\"radio\":\""; jsonEscape(j, radio.station);
     j += "\",\"radioTitle\":\""; jsonEscape(j, radio.streamTitle);
     j += "\",\"rate\":" + String(audio.rate) + ",\"pushed\":" + String(audio.pushed);
@@ -667,6 +674,7 @@ struct Net {
         servicesUp = true;
         MDNS.begin(g_hostname);
         MDNS.addService("http", "tcp", 5000);
+        airplay.announce();
         // The time for the clock and the alarms: the router first (most answer NTP), then the pool.
         static char gw[16];
         snprintf(gw, sizeof gw, "%s", WiFi.gatewayIP().toString().c_str());

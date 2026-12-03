@@ -34,7 +34,7 @@
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 
-#define FW_VERSION "spk-0.5"
+#define FW_VERSION "spk-0.6"
 
 #include "Board.h"
 
@@ -243,6 +243,7 @@ static void uiEvent(Ev e, int d);
 
 #include "Player.h"
 #include "Radio.h"
+#include "AirPlay.h"
 #include "Alarm.h"
 #include "Vfd.h"
 #include "Net.h"
@@ -396,6 +397,7 @@ void setup() {
   }
   net.begin(forceSetup);
   radio.begin();
+  airplay.begin();
   radio.resume();       // the station that played when the board went off
   alarmClock.load();
   vfd.startTask();

@@ -23,7 +23,7 @@ struct Station {
   char url[StUrlLen];
 };
 
-enum Source : uint8_t { SRC_VERPIXELD = 0, SRC_RADIO = 1 };
+enum Source : uint8_t { SRC_VERPIXELD = 0, SRC_RADIO = 1, SRC_AIRPLAY = 2 };   // AirPlay: while a phone plays
 
 // The genres the menu offers (radio-browser tags).
 static const int GenreCount = 10;

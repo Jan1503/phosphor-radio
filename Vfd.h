@@ -169,6 +169,7 @@ struct Vfd {
   /** What plays: verpixeld's title, or the radio's "Artist - Title \xC2\xB7 Station". */
   static void currentTitle(char *t, size_t n) {
     if (radio.source == SRC_RADIO) { radio.titleLine(t, n); return; }
+    if (radio.source == SRC_AIRPLAY) { airplay.titleLine(t, n); return; }
     portENTER_CRITICAL(&hostMux);
     snprintf(t, n, "%s", host.title);
     portEXIT_CRITICAL(&hostMux);
@@ -197,15 +198,24 @@ struct Vfd {
     if (step == 2 || step == 3) arcs(Outer, 5);
   }
 
+  /** The AirPlay sign: a screen with a triangle under it (11 x 8 px, top left at x, y). */
+  void airplayIcon(int x, int y) {
+    g.drawFrame(x, y, 11, 6);
+    g.setDrawColor(0);
+    g.drawBox(x + 3, y + 4, 5, 2);
+    g.setDrawColor(1);
+    g.drawTriangle(x + 5, y + 3, x + 1, y + 8, x + 10, y + 8);
+  }
+
   void drawPlaying(uint32_t now) {
     static uint32_t titleSince = 0, artistSince = 0;
     static char lastTitle[100], lastArtist[100];
     char t[200], title[100], artist[100];
     currentTitle(t, sizeof t);
     splitTitle(t, title, sizeof title, artist, sizeof artist);
-    bool isRadio = radio.source == SRC_RADIO;
-    if (!title[0]) snprintf(title, sizeof title, "%s", isRadio ? "Radio" : audio.live ? "verpixeld" : "");
-    if (!artist[0] && !isRadio && (host.setFlags & 8)) snprintf(artist, sizeof artist, "Radio");
+    bool isRadio = radio.source == SRC_RADIO, isAir = radio.source == SRC_AIRPLAY;
+    if (!title[0]) snprintf(title, sizeof title, "%s", isRadio ? "Radio" : isAir ? "AirPlay" : audio.live ? "verpixeld" : "");
+    if (!artist[0] && !isRadio && !isAir && (host.setFlags & 8)) snprintf(artist, sizeof artist, "Radio");
 
     g.setFont(u8g2_font_7x13B_tf);
     marquee(title, 11, now, titleSince, lastTitle, sizeof lastTitle);
@@ -238,7 +248,16 @@ struct Vfd {
       return drawPlayingRest(now);
     }
     uint32_t pos = positionMs() / 1000, dur = host.durMs / 1000;
-    if (host.state != Playing && host.state != Paused && audio.live) {
+    if (isAir) {
+      // AirPlay: the song's time and bar if the phone sends its progress, else the AirPlay sign.
+      pos = airplay.positionMs() / 1000;
+      dur = airplay.lengthMs() / 1000;
+      if (!dur || airplay.paused || !airplay.streaming) {
+        airplayIcon(0, 24);
+        g.drawStr(13, 32, airplay.paused ? "paused" : airplay.streaming ? "AIRPLAY" : "waiting...");
+        return drawPlayingRest(now);
+      }
+    } else if (host.state != Playing && host.state != Paused && audio.live) {
       if ((now / 600) % 2) g.drawDisc(3, 28, 2);
       g.drawStr(9, 32, "LIVE");
       return drawPlayingRest(now);
@@ -339,6 +358,7 @@ struct Vfd {
     // Without verpixeld: the address to enter there (Settings -> Audio -> Panels).
     char line[40];
     if (radio.source == SRC_RADIO) snprintf(line, sizeof line, "Radio %s", radio.playing ? radio.station : "off");
+    else if (radio.source == SRC_AIRPLAY) snprintf(line, sizeof line, "AirPlay %s", airplay.client);
     else if (millis() - host.lastSeen < 5000) snprintf(line, sizeof line, "verpixeld");
     else snprintf(line, sizeof line, "%s", WiFi.localIP().toString().c_str());
     g.drawStr(max(0, (128 - g.getStrWidth(line)) / 2 + dx), 54, line);
@@ -538,7 +558,9 @@ void Vfd::task(void *) {
 
 void Vfd::frame(uint32_t now) {
   g.clearBuffer();
-  bool playing = audio.live || (radio.source == SRC_RADIO ? radio.playing : host.state == Playing);
+  bool playing = audio.live || (radio.source == SRC_RADIO ? radio.playing
+                                : radio.source == SRC_AIRPLAY ? airplay.active && !airplay.paused
+                                                              : host.state == Playing);
   static uint32_t lastActive = 0;
   if (playing || g_volumeOverlay) lastActive = now;
   bool idle = now - lastActive > 5000;

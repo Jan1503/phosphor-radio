@@ -209,7 +209,7 @@ static void build(uint8_t s) {
     // ---- verpixeld ----
     case S_VPX:
       g_title = "verpixeld";
-      if (radio.source == SRC_RADIO) add(K_ACTION, I_TOVPX, "Listen to verpixeld");
+      if (radio.source != SRC_VERPIXELD) add(K_ACTION, I_TOVPX, "Listen to verpixeld");
       add(K_SUB, I_NONE, "Favorites", "", S_FAVS);
       add(K_SUB, I_NONE, "Radio", "", S_RADIO);
       add(K_SUB, I_NONE, "Wall", onOff(host.setFlags & 4), S_WALL);
@@ -322,6 +322,14 @@ static void build(uint8_t s) {
       add(K_TEXT, I_NONE, t);
       snprintf(t, sizeof t, "verpixeld %s", millis() - host.lastSeen < 5000 ? "seen" : "not seen");
       add(K_TEXT, I_NONE, t);
+      if (airplay.available) {
+        snprintf(t, sizeof t, "AirPlay %s", airplay.active ? airplay.client : "ready");
+        add(K_TEXT, I_NONE, t);
+        if (airplay.packets) {
+          snprintf(t, sizeof t, "AirPlay lost %lu, again %lu", (unsigned long)airplay.lost, (unsigned long)airplay.resent);
+          add(K_TEXT, I_NONE, t);
+        }
+      }
       if (radio.source == SRC_RADIO) {
         snprintf(t, sizeof t, "Radio %s %lu kbit/s, %lu Hz", radio.codec, (unsigned long)radio.bitrate,
                  (unsigned long)audio.rate);
@@ -481,7 +489,7 @@ static void activate(const MItem &it) {
       break;
     }
     case K_LIST: {
-      if (radio.source == SRC_RADIO) { radio.toVerpixeld(); radio.saveSource(); }   // verpixeld plays again
+      if (radio.source != SRC_VERPIXELD) { radio.toVerpixeld(); radio.saveSource(); }   // verpixeld plays again
       const PanelListData &L = g_lists[it.target - 1];
       net.sendKey(12, (uint16_t)((it.target << 12) | it.index), L.gen);
       snprintf(msg, sizeof msg, "%s", it.label);
@@ -650,16 +658,20 @@ static void uiEvent(Ev e, int d) {
     menuEvent(e, d);
   } else {
     static uint32_t lastTurn = 0;
-    bool isRadio = radio.source == SRC_RADIO;
+    bool isRadio = radio.source == SRC_RADIO, isAir = radio.source == SRC_AIRPLAY;
     switch (e) {
       case Ev::Turn: {
         int step = now - lastTurn < 60 ? 4 : 2;   // faster turns, bigger steps
         lastTurn = now;
         setOwnVolume((int)cfg.volume + d * step);
+        if (isAir) airplay.remoteVolume(cfg.volume);   // the phone's slider follows
         break;
       }
       case Ev::Click:
-        if (isRadio) {
+        if (isAir) {
+          airplay.remote("playpause");
+          toast(airplay.paused ? "Play" : "Pause");
+        } else if (isRadio) {
           if (radio.playing) { radio.stop(); toast("Stop"); }
           else if (radio.url[0]) { radio.play(radio.station, radio.url); toast(radio.station); }
           else if (radio.favCount) { radio.playFav(0); toast(radio.favs[0].name); }
@@ -670,7 +682,10 @@ static void uiEvent(Ev e, int d) {
         break;
       case Ev::Double: setOwnMute(!cfg.muted); break;
       case Ev::PressTurn:
-        if (isRadio) {
+        if (isAir) {
+          airplay.remote(d > 0 ? "nextitem" : "previtem");
+          toast(d > 0 ? "Next" : "Previous");
+        } else if (isRadio) {
           int n = radio.stepFav(d > 0 ? 1 : -1);
           if (n >= 0) toast(radio.favs[n].name);
         } else {
@@ -948,16 +963,20 @@ static void drawList(U8G2 &g, uint32_t now) {
     int y = 12 + r * 13;
     bool sel = i == menu.sel;
     char value[28];
-    if (it.kind == K_SUB) snprintf(value, sizeof value, "%s%s>", it.value, it.value[0] ? " " : "");
-    else snprintf(value, sizeof value, "%s", it.value);
+    snprintf(value, sizeof value, "%s", it.value);
     bool mark = (it.kind == K_LIST || it.kind == K_STATION) && strcmp(it.value, ">") == 0;
     if (mark) value[0] = 0;
-    int right = (g_itemCount > Rows ? 123 : 127);
+    // The row ends a few pixels left of the scroll bar, so its last sign (">") is never cut by it.
+    int right = (g_itemCount > Rows ? 121 : 127);
+    // A sub menu's ">" is drawn on its own at the right end, never clipped with a long value.
+    bool arrow = it.kind == K_SUB;
+    int valueRight = right - (arrow || (sel && menu.editing) ? 8 : 0);   // room for ">" (also while editing)
     // A long value (a station name) gets at most half the row.
     int vw = value[0] ? min<int>(g.getUTF8Width(value), 60) : 0;
-    int labelRight = right - (vw ? vw + 6 : 0) - (mark ? 7 : 0);
+    int labelRight = valueRight - (vw ? vw + (sel && menu.editing ? 13 : 6) : 0) - (mark ? 7 : 0);
 
     if (sel && !(menu.editing)) { g.drawBox(0, y, right + 1, 13); g.setDrawColor(0); }
+    if (arrow) g.drawStr(right - 6, y + 10, ">");
     // The label; the selected one scrolls when it is too long.
     g.setClipWindow(0, y, labelRight, y + 13);
     int lw = g.getUTF8Width(it.label);
@@ -973,17 +992,17 @@ static void drawList(U8G2 &g, uint32_t now) {
     g.setMaxClipWindow();
     if (mark) playMark(g, labelRight + 2, y + 11);
     if (vw) {
-      int vx = right - vw - 2;
+      int vx = valueRight - vw - 2;
       if (sel && menu.editing) {
         // The value being edited: inverted, with arrows.
         g.setDrawColor(1);
-        g.drawBox(vx - 8, y, vw + 12, 13);
+        g.drawBox(vx - 10, y, right + 1 - (vx - 10), 13);
         g.setDrawColor(0);
-        g.drawStr(vx - 6, y + 10, "<");
+        g.drawStr(vx - 8, y + 10, "<");
         g.setClipWindow(vx, y, vx + vw, y + 13);
         g.drawUTF8(vx, y + 10, value);
         g.setMaxClipWindow();
-        g.drawStr(right - 1, y + 10, ">");
+        g.drawStr(right - 6, y + 10, ">");
         g.setDrawColor(1);
       } else {
         g.setClipWindow(vx, y, vx + vw + 1, y + 13);

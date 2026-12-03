@@ -164,6 +164,38 @@ in PSRAM, so a Wi-Fi gap of several seconds is not heard. How it is wired in:
 `radio <url>`, `radio fav <n>`, `radio stop`, `radio v`, `radio top`, `radio tag:jazz`, `radio name:ndr`,
 `mem`.
 
+## AirPlay (N16R8 only)
+
+iPhone, iPad and Mac play straight to the board: it shows up in the AirPlay list under its name (web page,
+System, Name; else `verpixeld-speaker-xxxx`). AirPlay 1 (RAOP), as an AirPort Express or shairport-sync in
+its classic mode: ALAC (or PCM) at 44.1 kHz, AES-encrypted, no password. While a phone plays, the source is
+"AirPlay"; when it stops, the source that played before comes back (the radio plays again if it played).
+Choosing the radio or verpixeld on the board lets the phone go.
+
+| | |
+|---|---|
+| Display | song, artist and album from the phone, its time and bar; "AirPlay" with the sign while nothing more is known |
+| Knob | turn = volume (the phone's slider follows), click = play/pause, press + turn = next/previous (on the phone, by DACP) |
+| Phone's volume slider | sets the board's volume (-30..0 dB to 0..100) |
+| Delay | about 2 s, what the sender expects: video on the phone stays in step |
+
+How it works: mDNS `_raop._tcp` as `<MAC>@<name>`; RTSP on port 5002 (OPTIONS with the Apple-Challenge
+answered with the AirPort key, ANNOUNCE, SETUP, RECORD, FLUSH, SET/GET_PARAMETER, TEARDOWN; GET/POST, which
+only AirPlay 2 uses, get 501); RTP on UDP 6000 (audio), 6001 (control: lost packets are asked for again),
+6002 (timing). A jitter buffer of 512 packets (4 s) in PSRAM sorts by sequence number; playback starts at
+1.5 s of buffer, the player's ring adds 0.25 s. The buffer level is measured 2 s after the start and held
+there by dropping or repeating a single sample now and then (the phone's clock against the I2S clock). The
+ALAC decoder is David Hammerton's `alac.c` (MIT licence, as in shairport-sync), changed to take its buffers
+from internal RAM first and to report missing memory. Not there: AirPlay 2 (multi-room), cover art,
+password.
+
+Tested 03.12. with a sender of our own (RSA key exchange, AES, ALAC frames of 352 samples, metadata,
+progress): the Apple-Response checks out with the public key; 3131 of 3132 packets came over Wi-Fi and
+decoded bit-exactly (CRC-32 of every packet against ffmpeg's decoding; the one missing was lost on Wi-Fi).
+The compressed ALAC path decoded 100 frames from ffmpeg's encoder bit-exactly too (about 18 % of one core in
+real time). Not tested yet: a real iPhone, DACP remote control. `/status` has an `airplay` block (packets,
+asked again, lost, late, drift corrections).
+
 ## Web page and update
 
 `http://<ip>:5000/`: status, volume, jitter cushion, VFD on/off, brightness and clock, encoder steps and
