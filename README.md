@@ -132,10 +132,15 @@ More in the [manual](docs/manual.md): AirPlay in detail, the radio, the sound pa
 
 ## Credits
 
-- ALAC decoder: David Hammerton's `alac.c` (as in shairport-sync), see the file's header.
+- ALAC decoder: David Hammerton's `alac.c` (as in shairport-sync), MIT-style licence in the file's header.
 - [ESP32-audioI2S](https://github.com/schreibfaul1/ESP32-audioI2S) (GPL-3.0) for the radio streams,
   [U8g2](https://github.com/olikraus/u8g2), [ArduinoJson](https://arduinojson.org).
 - Stations: [radio-browser.info](https://www.radio-browser.info); weather: [open-meteo.com](https://open-meteo.com).
+
+## License
+
+[GPL-3.0](LICENSE), as ESP32-audioI2S, which Phosphor links for the radio. `phosphor/alac.c` keeps its own
+MIT-style licence (see its header), which the GPL allows.
 
 Phosphor grew out of [verpixeld-audio](https://github.com/Jan1503/verpixeld-audio), where its history
 up to version 0.8 lives as `verpixeld_speaker`.
