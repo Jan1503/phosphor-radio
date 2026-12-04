@@ -89,7 +89,7 @@ in place: click, turn, click again. The menu closes after 15 s (search: 40 s).
 | verpixeld | verpixeld's favorites and radio lists, wall (layouts, on/off, visualizer, brightness), its sleep timer and alarm, playback (shuffle, repeat, remember song) |
 | Alarm | the board's two alarms: on/off, time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (last station, a favorite, a beep), volume, "Try it now" |
 | Sound | bass and treble (shelves at 150 Hz and 6 kHz, ±6 dB), balance, stereo/mono, test tone left/right |
-| Display | brightness, view (7, see below; never changes by itself), animation (off or one of the scenes), animation after (1-30 min without the knob while something plays), animations change (off, 1, 5, 15, 30 min), idle picture (clock, stars or the scenes in turn), darker at night |
+| Display | brightness, view (7, see below; never changes by itself), animation (off or one of the scenes), animation after (1-30 min without the knob while something plays), animations change (off, 1, 5, 15, 30 min), idle picture (clock, stars or the scenes in turn), darker at night, station logos (N16R8, off by default) |
 | Setup | standby, IP, Wi-Fi, buffer, verpixeld seen, firmware, restart |
 
 **Search (letter wheel):** as on old hi-fi tuners: turn = letter (OK, DEL, space, A-Z, 0-9, & - . '),
@@ -121,7 +121,7 @@ display is darker (Display, "Darker at night").
 **Pictures (N16R8):** Now playing shows a 32x32 picture at the top left, the text moves right of it. AirPlay:
 the cover the phone sends (JPEG or PNG, stretched and dithered). Radio: the station's logo from radio-browser.info
 (its favicon, found by stream URL, else by name; up to 4 candidates are tried), reduced to what stands out from
-its border colour. A logo shows only 30 s after tuning in and 20 s after each new song, then the mast again, so
+its border colour. Logos are off by default (Display, "Station logos"; web page). A logo shows only 30 s after tuning in and 20 s after each new song, then the mast again, so
 it cannot burn into the glass. Logos are kept for the session (48 stations); a station without one is asked
 again after 6 hours. TLS takes its buffers from PSRAM, so HTTPS icons load while a station plays.
 `/pic?url=...&name=...` returns the logo as the display gets it (PBM), `/pic?cover=1` the cover.

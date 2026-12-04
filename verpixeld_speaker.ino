@@ -61,6 +61,7 @@ struct Settings {
   uint8_t anim = 0;           // the animation (Pioneer scene) the view gives way to: 0 none, 1.. the scenes
   uint8_t animAfter = 2;      // ... after this many minutes without the knob, while something plays
   bool nightDim = true;       // 22:00 to 7:00 the display is darker
+  bool logos = false;         // the station's logo on Now playing (32 px: often too small to read)
   String wxPlace;             // the town for the weather on the idle clocks ("" = none)
   float wxLat = 0, wxLon = 0; // its coordinates, found once by geocoding
 };
@@ -96,6 +97,7 @@ static void loadSettings() {
   cfg.animAfter = prefs.getUChar("animaft", 2);
   if (cfg.view >= 7) { cfg.anim = cfg.view - 6; cfg.view = 0; }   // a scene as the view (before 0.7): now the animation
   cfg.nightDim = prefs.getBool("night", true);
+  cfg.logos = prefs.getBool("logos", false);
   prefs.end();
 }
 
@@ -127,6 +129,7 @@ static void saveSettings() {
   prefs.putUChar("anim", cfg.anim);
   prefs.putUChar("animaft", cfg.animAfter);
   prefs.putBool("night", cfg.nightDim);
+  prefs.putBool("logos", cfg.logos);
   prefs.end();
 }
 

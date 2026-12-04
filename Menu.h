@@ -55,7 +55,7 @@ enum Id : uint8_t {
   I_NONE, I_WALLON, I_VIS, I_WALLBRIGHT, I_VSLEEP, I_ALARMON, I_ALARMTIME, I_SHUFFLE, I_REPEAT, I_REMEMBER,
   I_BASS, I_TREBLE, I_BALANCE, I_STEREO, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
   I_RPLAY, I_RSAVE, I_RREMOVE, I_RTOP, I_RGENRE, I_TOVPX, I_SLEEP,
-  I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_STANDBY, I_RESTART
+  I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_LOGOS, I_STANDBY, I_RESTART
 };
 
 struct MItem {
@@ -327,6 +327,7 @@ static void build(uint8_t s) {
       }
       add(K_VALUE, I_IDLE, "Idle", cfg.idleMode == 2 ? "Scenes" : cfg.idleMode == 1 ? "Stars" : "Clock");
       add(K_TOGGLE, I_NIGHT, "Darker at night", onOff(cfg.nightDim));
+      if (radio.available) add(K_TOGGLE, I_LOGOS, "Station logos", onOff(cfg.logos));
       break;
     case S_SETUP: {
       g_title = "Setup";
@@ -538,6 +539,7 @@ static void activate(const MItem &it) {
           break;
         }
         case I_NIGHT: cfg.nightDim = !cfg.nightDim; saveSoon(); break;
+        case I_LOGOS: cfg.logos = !cfg.logos; saveSoon(); break;
         case I_STEREO:
           cfg.stereo = !cfg.stereo;
           saveSettings();

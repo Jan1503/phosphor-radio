@@ -226,7 +226,7 @@ struct Vfd {
     // each new song (then the mast again), so it cannot burn into the glass. A cover changes with the song.
     bool logoTime = now - radio.tunedAt < 30000 || now - titleSince < 20000;
     bool hasPic = isAir ? pictures.getCover(pic)
-                : isRadio ? (pictures.getLogo(radio.url, radio.station, pic) && logoTime) : false;
+                : isRadio && cfg.logos ? (pictures.getLogo(radio.url, radio.station, pic) && logoTime) : false;
     int x0 = hasPic ? PicSize + 3 : 0;
     if (hasPic) g.drawBitmap(0, 0, PicSize / 8, PicSize, pic);
 

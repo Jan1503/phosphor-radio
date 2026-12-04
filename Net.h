@@ -58,6 +58,7 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre
 <label>Animation after <select id="animaft"><option value="1">1 min</option><option value="2">2 min</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option><option value="30">30 min</option></select></label>
 <label>Animations change <select id="scmin"><option value="0">no</option><option value="1">every minute</option><option value="5">every 5 min</option><option value="15">every 15 min</option><option value="30">every 30 min</option></select></label>
 <label>Darker at night (22-7 h) <input type="checkbox" id="night"></label>
+<label>Station logos on Now playing (radio) <input type="checkbox" id="logos"></label>
 <label>Weather for (town, empty = none) <input id="wxplace" placeholder="e.g. Hamburg"></label>
 <div id="wx" class="k"></div></fieldset>
 <fieldset><legend>Songs played</legend><div id="songs" class="k">...</div></fieldset>
@@ -82,14 +83,14 @@ if(s.wx)$('wx').textContent=s.wx.err?s.wx.err:s.wx.valid?`${s.wx.found}: ${s.wx.
 $('vv').textContent=s.vol;if(first||document.activeElement!==$('vol'))$('vol').value=s.vol;
 if(first){$('mute').checked=!!s.mute;$('cush').value=s.cush;$('vfd').checked=!!s.vfd;$('vfdb').value=s.vfdb;
 $('vfdk').value=s.vfdk;$('encs').value=s.encs;$('encr').checked=!!s.encr;$('name').value=s.name;$('stereo').checked=!!s.stereo;$('bg').checked=!!s.bg;$('dupms').value=s.dupms;
-const vs=s.views||[];$('view').innerHTML=vs.slice(0,7).map((n,i)=>`<option value="${i}">${n}</option>`).join('');$('view').value=s.view;$('anim').innerHTML='<option value="0">off</option>'+vs.slice(7).map((n,i)=>`<option value="${i+1}">${n}</option>`).join('');$('anim').value=s.anim;$('animaft').value=s.animaft;$('scmin').value=s.scmin;$('night').checked=!!s.night;$('wxplace').value=s.wx?s.wx.place:'';
+const vs=s.views||[];$('view').innerHTML=vs.slice(0,7).map((n,i)=>`<option value="${i}">${n}</option>`).join('');$('view').value=s.view;$('anim').innerHTML='<option value="0">off</option>'+vs.slice(7).map((n,i)=>`<option value="${i+1}">${n}</option>`).join('');$('anim').value=s.anim;$('animaft').value=s.animaft;$('scmin').value=s.scmin;$('night').checked=!!s.night;$('logos').checked=!!s.logos;$('wxplace').value=s.wx?s.wx.place:'';
 if(!$('ssid').options.length){const o=document.createElement('option');o.textContent=s.ssid||'';$('ssid').appendChild(o)}first=false}}
 function poll(){if(!busy)fetch('/status').then(r=>r.json()).then(show).catch(()=>{})}
 function set(k,v){fetch('/set?'+k+'='+encodeURIComponent(v),{method:'POST'}).then(r=>r.json()).then(show)}
 $('vol').oninput=e=>set('vol',e.target.value);$('mute').onchange=e=>set('mute',e.target.checked?1:0);
 for(const k of['cush','vfdb','vfdk','encs','name','dupms','scmin','anim','animaft','wxplace'])$(k).onchange=e=>set(k,e.target.value);
 $('view').onchange=e=>fetch('/view?n='+e.target.value,{method:'POST'});
-for(const k of['vfd','encr','stereo','bg','night'])$(k).onchange=e=>set(k,e.target.checked?1:0);
+for(const k of['vfd','encr','stereo','bg','night','logos'])$(k).onchange=e=>set(k,e.target.checked?1:0);
 function scan(){$('msg').textContent='scanning...';fetch('/scan').then(r=>r.json()).then(l=>{$('ssid').innerHTML='';
 for(const n of l){const o=document.createElement('option');o.value=n.ssid;o.textContent=`${n.ssid} (${n.rssi} dBm${n.lock?', locked':''})`;$('ssid').appendChild(o)}
 $('msg').textContent=''})}
@@ -469,7 +470,7 @@ struct Net {
     j += ",\"radio\":\""; jsonEscape(j, radio.station);
     j += "\",\"radioTitle\":\""; jsonEscape(j, radio.streamTitle);
     j += "\",\"rate\":" + String(audio.rate) + ",\"pushed\":" + String(audio.pushed);
-    j += ",\"view\":" + String(cfg.view) + ",\"scmin\":" + String(cfg.sceneMin) + ",\"anim\":" + String(cfg.anim) + ",\"animaft\":" + String(cfg.animAfter) + ",\"night\":" + String(cfg.nightDim ? 1 : 0);
+    j += ",\"view\":" + String(cfg.view) + ",\"scmin\":" + String(cfg.sceneMin) + ",\"anim\":" + String(cfg.anim) + ",\"animaft\":" + String(cfg.animAfter) + ",\"night\":" + String(cfg.nightDim ? 1 : 0) + ",\"logos\":" + String(cfg.logos ? 1 : 0);
     j += ",\"wx\":{\"place\":\""; jsonEscape(j, cfg.wxPlace.c_str());
     j += "\",\"found\":\""; jsonEscape(j, weather.placeShown);
     j += "\",\"err\":\""; jsonEscape(j, weather.err);
@@ -650,6 +651,7 @@ struct Net {
       if (web->hasArg("anim")) { cfg.anim = constrain(web->arg("anim").toInt(), 0, SceneCount); save = true; }
       if (web->hasArg("animaft")) { cfg.animAfter = constrain(web->arg("animaft").toInt(), 1, 60); save = true; }
       if (web->hasArg("night")) { cfg.nightDim = web->arg("night").toInt() != 0; save = true; }
+      if (web->hasArg("logos")) { cfg.logos = web->arg("logos").toInt() != 0; save = true; }
       if (web->hasArg("wxplace")) {
         String p = web->arg("wxplace");
         p.trim();
