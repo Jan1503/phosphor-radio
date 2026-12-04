@@ -1,6 +1,6 @@
-# verpixeld speaker and radio (ESP32-S3-N16R8 / ESP32-S3-Zero)
+# Phosphor manual (ESP32-S3-N16R8 / ESP32-S3-Zero)
 
-A small Wi-Fi speaker for verpixeld: PixTone sound in stereo on two MAX98357A (or mono on one), an optional
+The details behind the [README](../README.md). Phosphor started as a Wi-Fi speaker for verpixeld and is still one: PixTone sound in stereo on two MAX98357A (or mono on one), an optional
 Noritake GU128X64-800B VFD for title, artist, time, spectrum, volume and clock, and a rotary encoder. verpixeld treats it like every audio
 panel; it reports `"screen":1` (or 0 without the VFD), so verpixeld sends it no pictures, covers or lists.
 
@@ -53,13 +53,13 @@ brown-out) and free memory.
   switch-on current made the S3 restart and the Wi-Fi weak.
 - **Rotary encoder** (KY-040 or bare): CLK 1, DT 2, SW 3, `+` to 3V3, GND. A bare encoder needs nothing
   else (internal pull-ups); the KY-040 board has its own.
-- **VFD:** see [../noritake_test/README.md](../noritake_test/README.md): jumper J2, level shifter, own 5 V supply,
+- **VFD:** see [../tools/noritake_test/README.md](../tools/noritake_test/README.md): jumper J2, level shifter, own 5 V supply,
   common GND.
 
 ## First start
 
 Without saved Wi-Fi (or with BOOT held for 3 s while it starts) the board opens the access point
-`verpixeld-speaker-xxxx`. Join it with a phone; the page at http://192.168.4.1 scans for networks and
+`phosphor-xxxx`. Join it with a phone; the page at http://192.168.4.1 scans for networks and
 saves yours. Alternatively on the serial console: `wifi <ssid> <password>`.
 
 Then add the board's address in verpixeld (Settings -> Audio -> Panels) and tick "Sound". The idle screen
@@ -179,7 +179,7 @@ in PSRAM, so a Wi-Fi gap of several seconds is not heard. How it is wired in:
 ## AirPlay (N16R8 only)
 
 iPhone, iPad and Mac play straight to the board: it shows up in the AirPlay list under its name (web page,
-System, Name; else `verpixeld-speaker-xxxx`). AirPlay 1 (RAOP), as an AirPort Express or shairport-sync in
+System, Name; else `phosphor-xxxx`). AirPlay 1 (RAOP), as an AirPort Express or shairport-sync in
 its classic mode: ALAC (or PCM) at 44.1 kHz, AES-encrypted, no password. While a phone plays, the source is
 "AirPlay"; when it stops, the source that played before comes back (the radio plays again if it played).
 Choosing the radio or verpixeld on the board lets the phone go.
@@ -224,7 +224,7 @@ direction, weather place, the songs played (`/history`, JSON), Wi-Fi, name, firm
 `/status` is what verpixeld reads.
 
 ```powershell
-curl.exe -H "Expect:" --data-binary "@_build/verpixeld_speaker/verpixeld_speaker.ino.bin" http://<ip>:5000/update
+curl.exe -H "Expect:" --data-binary "@_build/phosphor/phosphor.ino.bin" http://<ip>:5000/update
 ```
 
 ## Serial console (115200)
@@ -278,10 +278,10 @@ also shows the access point, channel, Wi-Fi drops with their reason, and free me
 
 ```powershell
 # ESP32-S3-N16R8
-arduino-cli compile --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB" --output-dir _build/verpixeld_speaker_n16r8 verpixeld_speaker
+arduino-cli compile --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB" --output-dir _build/phosphor_n16r8 phosphor
 # ESP32-S3-Zero
-arduino-cli compile --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=4M" --output-dir _build/verpixeld_speaker verpixeld_speaker
-arduino-cli upload -p COM3 --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=4M" --input-dir _build/verpixeld_speaker verpixeld_speaker
+arduino-cli compile --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=4M" --output-dir _build/phosphor phosphor
+arduino-cli upload -p COM3 --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=4M" --input-dir _build/phosphor phosphor
 ```
 
 Needs the U8g2 library; the N16R8 also ESP32-audioI2S 3.0.13 and ArduinoJson 7. USB upload works without

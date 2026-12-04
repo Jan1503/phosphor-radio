@@ -480,7 +480,7 @@ struct Pictures {
         HTTPClient http;
         http.setTimeout(6000);
         http.setConnectTimeout(4000);
-        http.setUserAgent("verpixeld-speaker/" FW_VERSION);
+        http.setUserAgent("phosphor/" FW_VERSION);
         http.useHTTP10(true);
         if (!http.begin(client, h, 80, paths[q])) continue;
         int code = http.GET();
@@ -519,7 +519,7 @@ struct Pictures {
     http.setTimeout(8000);
     http.setConnectTimeout(5000);
     http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
-    http.setUserAgent("verpixeld-speaker/" FW_VERSION);
+    http.setUserAgent("phosphor/" FW_VERSION);
     http.useHTTP10(true);
     if (!http.begin(tls ? (WiFiClient &)secure : plain, url)) { snprintf(why, sizeof why, "bad URL"); return nullptr; }
     int code = http.GET();

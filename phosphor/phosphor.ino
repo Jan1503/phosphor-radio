@@ -1,23 +1,19 @@
 /*--------------------------------------------------------------------------------------
-  verpixeld speaker: a small Wi-Fi speaker for verpixeld on an ESP32-S3-Zero.
+  Phosphor: a Wi-Fi radio and speaker with a glowing VFD, on an ESP32-S3.
 
-  Sound      PixTone over UDP 7779 (48 kHz stereo s16le, 7.5 ms per datagram), mixed to mono
-             for a MAX98357A on I2S. Adaptive jitter cushion as on the reTerminal.
-  Display    optional Noritake GU128X64-800B VFD (serial, software clock): title, time,
-             spectrum from the sound that plays, volume, clock. Burn-in aware.
-  Control    rotary encoder: turn = volume, press = play/pause, hold = mute,
-             press + turn = next / previous. WS2812 on the board shows the state.
-  Network    Wi-Fi only (2.4 GHz), power save off. Without saved Wi-Fi (or BOOT held at
-             start) the board opens "verpixeld-speaker-XXXX"; its page at 192.168.4.1 sets it.
-             Web page and /status on port 5000, update with
-             curl -H "Expect:" --data-binary @verpixeld_speaker.ino.bin http://<ip>:5000/update
+  Sources    internet radio (radio-browser.info), AirPlay 1 from iPhone/iPad/Mac, and verpixeld
+             (PixTone over UDP 7779): the board is a speaker for verpixeld too.
+  Display    Noritake GU128X64-800B VFD (serial, software clock): now playing with cover or
+             station logo, views (spectrum, VU, ...), animations, clocks with the weather. Burn-in aware.
+  Control    one rotary encoder: turn = volume, click = play/pause, hold = menu (carousel).
+  Network    Wi-Fi (2.4 GHz). Without saved Wi-Fi (or BOOT held at start) the board opens
+             "phosphor-XXXX"; its page at 192.168.4.1 sets it. Web page and /status on port 5000,
+             update with  curl -H "Expect:" --data-binary @phosphor.ino.bin http://<ip>:5000/update
 
-  verpixeld finds it like every audio board: GET /status on port 5000, "kind":"verpixeld-audio".
-  "screen" tells verpixeld what to send: 0 no screen (sound, volume, play state only),
-  1 small text screen (also title and clock). Never pictures, covers or lists.
+  verpixeld finds it like every one of its audio boards: GET /status on port 5000,
+  "kind":"verpixeld-audio", "board":"esp32-speaker" (kept as they are for verpixeld).
 
-  Build: Arduino ESP32 core 3.x, board "ESP32S3 Dev Module", USB CDC on boot enabled,
-  4 MB flash; library U8g2.
+  Build: Arduino ESP32 core 3.0.x, U8g2, ESP32-audioI2S, ArduinoJson; see the README.
 --------------------------------------------------------------------------------------*/
 
 #include <WiFi.h>
@@ -34,7 +30,8 @@
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 
-#define FW_VERSION "spk-0.8.0"
+#define FW_VERSION "0.9.0"
+#define PRODUCT "Phosphor"
 
 #include "Board.h"
 
@@ -250,6 +247,8 @@ static volatile bool g_volumeOverlay = false;
 // The knob: when it was used last (the animation waits for quiet), and whether an animation shows (then a
 // click only leaves it).
 static volatile uint32_t g_lastKnob = 0;
+static volatile int g_previewView = -1;        // /preview: a view or scene shown for a while, nothing saved
+static volatile uint32_t g_previewUntil = 0;
 static volatile bool g_animShown = false;
 static uint32_t g_volumeShownAt = 0;
 
@@ -406,7 +405,7 @@ void setup() {
   uint64_t mac = ESP.getEfuseMac();
   uint8_t m4 = (uint8_t)(mac >> 32), m5 = (uint8_t)(mac >> 40);
   if (cfg.name.length()) snprintf(g_hostname, sizeof g_hostname, "%s", cfg.name.c_str());
-  else snprintf(g_hostname, sizeof g_hostname, "verpixeld-speaker-%02x%02x", m4, m5);
+  else snprintf(g_hostname, sizeof g_hostname, "phosphor-%02x%02x", m4, m5);
 
   if (cfg.vfd) vfd.begin();
 

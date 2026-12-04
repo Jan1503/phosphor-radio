@@ -36,7 +36,7 @@ struct Weather {
     HTTPClient http;
     http.setTimeout(6000);
     http.setConnectTimeout(4000);
-    http.setUserAgent("verpixeld-speaker/" FW_VERSION);
+    http.setUserAgent("phosphor/" FW_VERSION);
     http.useHTTP10(true);
     if (!http.begin(client, host, 80, path)) return false;
     int code = http.GET();

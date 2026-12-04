@@ -1,0 +1,141 @@
+<p align="center"><img src="docs/img/splash.png" width="640" alt="Phosphor's start screen on the VFD"></p>
+
+<h1 align="center">Phosphor</h1>
+
+<p align="center"><b>A Wi-Fi radio and speaker with a glowing vacuum-fluorescent display, on an ESP32-S3.</b><br>
+Internet radio · AirPlay from iPhone, iPad and Mac · alarm clock · a speaker for <a href="https://github.com/Jan1503/verpixeld">verpixeld</a></p>
+
+---
+
+Phosphor plays what you send it and shows it on a Noritake 128×64 VFD, the blue-green glass of old hi-fi
+gear: title and artist, the cover or the station's logo, VU needles, a spectrum, Pioneer-style animations.
+One rotary encoder does everything; a web page on the board does the rest.
+
+<p align="center">
+<img src="docs/img/playing.png" width="410" alt="Now playing"> <img src="docs/img/vu.png" width="410" alt="VU needles">
+</p>
+
+## What it does
+
+| | |
+|---|---|
+| **Internet radio** | Thousands of stations from [radio-browser.info](https://www.radio-browser.info): favorites, recently played, Top Germany, genres, and a search by letter wheel as on old tuners. MP3, AAC, OGG, FLAC. |
+| **AirPlay** | Shows up in the AirPlay list of iPhone, iPad and Mac (AirPlay 1 / RAOP, ALAC). Song, artist, cover and time from the phone; volume both ways; play/pause and next from the knob. |
+| **verpixeld** | Still the speaker it started as: [verpixeld](https://github.com/Jan1503/verpixeld) finds it like its other audio boards and streams to it ([PixTone](https://github.com/Jan1503/pixtone) over UDP), with title, clock and the wall visualizer. |
+| **Display** | 7 views (now playing, VU needles, LED meter, spectrum, scope, goniometer, big clock) and 6 animations that take over after a few quiet minutes. Burn-in aware: nothing stands still for long. |
+| **Clock and alarm** | Two alarms with fade-in (station or beep), snooze, sleep timer, a dim standby clock, the weather from open-meteo.com on the idle clocks. |
+| **Songs played** | The last 40 titles with the time, from the radio and from AirPlay: "what was that song?" |
+| **Sound** | Stereo on two MAX98357A (or mono on one), bass and treble, balance, line out via PCM5102A. |
+| **Web page** | Everything above from a browser, plus Wi-Fi set-up, firmware update, `/status` JSON. |
+
+## Gallery
+
+| Views | | |
+|:-:|:-:|:-:|
+| ![LED meter](docs/img/ledmeter.png) | ![Spectrum](docs/img/spectrum.png) | ![Big clock](docs/img/clock.png) |
+| LED meter | Spectrum | Big clock |
+| ![Scope](docs/img/scope.png) | ![Goniometer](docs/img/gonio.png) | ![Now playing](docs/img/playing.png) |
+| Scope | Goniometer | Now playing |
+
+| Animations | | |
+|:-:|:-:|:-:|
+| ![Dolphins](docs/img/dolphins.png) | ![Mountains](docs/img/mountains.png) | ![City](docs/img/city.png) |
+| Dolphins | Mountains | City |
+| ![Underwater](docs/img/underwater.png) | ![3D spectrum](docs/img/spectrum3d.png) | ![Race track](docs/img/racetrack.png) |
+| Underwater | 3D spectrum | Race track |
+
+| Menu | | |
+|:-:|:-:|:-:|
+| ![Carousel](docs/img/menu_carousel.png) | ![Radio menu](docs/img/menu_radio.png) | ![Songs played](docs/img/menu_songs.png) |
+| The carousel | Radio | Songs played |
+
+All pictures are the board's own frame buffer (`GET /screen`), drawn as the glass shows it.
+
+## Hardware
+
+| Part | Notes |
+|---|---|
+| ESP32-S3 **N16R8** (DevKitC-1 style, 16 MB flash, 8 MB octal PSRAM) | Everything. The **ESP32-S3-Zero** (4 MB, no PSRAM) builds too, as a verpixeld speaker without radio and AirPlay. |
+| Noritake **GU128X64-800B** VFD | Serial mode (jumper J2), via a level shifter; own 5 V. Bring-up sketch in [tools/noritake_test](tools/noritake_test). |
+| 2× **MAX98357A** I2S amps | Stereo (left/right set by a resistor on SD), or one amp in mono. |
+| PCM5102A (optional) | Line out, in parallel on the same I2S lines. |
+| Rotary encoder with push button | KY-040 or bare. |
+| 5 V / 3 A supply | Amps and VFD together; not from the S3's USB. |
+
+Pins, wiring and the details are in the [manual](docs/manual.md#boards).
+
+## The knob
+
+| | Playing | Menu |
+|---|---|---|
+| turn | volume | choose |
+| click | play / pause (ends an animation first) | open, switch, start |
+| double click | mute | |
+| press + turn | next / previous (station, song) | |
+| hold 0.6 s | menu | back |
+| hold 3 s | standby | |
+
+## Build and flash
+
+Arduino ESP32 core 3.0.x with the libraries **U8g2**, **ESP32-audioI2S** 3.0.13 and **ArduinoJson** 7.
+
+```powershell
+# ESP32-S3-N16R8 (radio, AirPlay, pictures)
+arduino-cli compile --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB" --output-dir _build/phosphor_n16r8 phosphor
+arduino-cli upload -p COM7 --fqbn "esp32:esp32:esp32s3:CDCOnBoot=cdc,FlashSize=16M,PSRAM=opi,PartitionScheme=app3M_fat9M_16MB" --input-dir _build/phosphor_n16r8 phosphor
+```
+
+```powershell
+# later updates over Wi-Fi
+curl.exe -H "Expect:" --data-binary "@_build/phosphor_n16r8/phosphor.ino.bin" http://<ip>:5000/update
+```
+
+A new firmware runs on probation: if it crashes or hangs in its first minute, the board goes back to the
+one before.
+
+## First start
+
+Without saved Wi-Fi (or with BOOT held for 3 s at start) Phosphor opens the access point `phosphor-xxxx`.
+Join it with a phone; the page at http://192.168.4.1 saves your network. Then open `http://<ip>:5000/`.
+For the weather, enter a town under Display, "Weather for".
+
+## As a verpixeld speaker
+
+Add the board's address in verpixeld (Settings → Audio → Panels) and tick "Sound". Phosphor answers
+verpixeld's `GET /status` as `"kind":"verpixeld-audio"`, `"board":"esp32-speaker"`, `"screen":1`, so
+verpixeld sends it sound, title, clock and its lists; "Source" in the menu switches between verpixeld and
+the radio. AirPlay takes over while a phone plays and gives back when it stops.
+
+## Web endpoints
+
+| | |
+|---|---|
+| `/` | the web page |
+| `/status` | state as JSON (what verpixeld reads) |
+| `/screen` | the display as a PBM picture (128×64) |
+| `/history` | the songs played, JSON |
+| `/preview?n=` | shows a view or animation for 10 s, nothing saved |
+| `/splash` | the start screen once more |
+| `/pic?url=&name=` | a station's logo as the display gets it |
+| `/airplaylog` | the last AirPlay events |
+| `/update` | firmware upload (POST) |
+
+## How it is built
+
+Two cores: the sound path (I2S, jitter buffer, tone controls) and the display run
+on core 1, Wi-Fi, the web page, AirPlay's RTSP and the picture decoder on core 0. JPEG and PNG covers and
+logos are decoded with the decoders in the ESP32-S3's ROM (TJpgDec, miniz), reduced to 32×32 and dithered;
+TLS keeps its buffers in PSRAM, so HTTPS works while a station plays. The VFD is driven over a software
+serial clock at 2 MHz from a full frame buffer (U8g2), repaired every 5 s against disturbed bytes.
+
+More in the [manual](docs/manual.md): AirPlay in detail, the radio, the sound path, the serial console.
+
+## Credits
+
+- ALAC decoder: David Hammerton's `alac.c` (as in shairport-sync), see the file's header.
+- [ESP32-audioI2S](https://github.com/schreibfaul1/ESP32-audioI2S) (GPL-3.0) for the radio streams,
+  [U8g2](https://github.com/olikraus/u8g2), [ArduinoJson](https://arduinojson.org).
+- Stations: [radio-browser.info](https://www.radio-browser.info); weather: [open-meteo.com](https://open-meteo.com).
+
+Phosphor grew out of [verpixeld-audio](https://github.com/Jan1503/verpixeld-audio), where its history
+up to version 0.8 lives as `verpixeld_speaker`.

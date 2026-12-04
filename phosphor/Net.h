@@ -22,13 +22,13 @@ static const uint32_t MagicKey = 0x59454B56, MagicList = 0x54534C56, MagicListLo
 static const uint32_t MagicSpc = 0x43505356;
 
 static const char PageHtml[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>verpixeld speaker</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Phosphor</title>
 <style>body{font:15px system-ui,sans-serif;background:#111;color:#ddd;margin:0;padding:16px;max-width:560px}
 h1{font-size:20px;margin:0 0 12px}fieldset{border:1px solid #333;border-radius:8px;margin:0 0 14px;padding:10px 12px}
 legend{color:#8ab}label{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:6px 0}
 input,select,button{font:inherit;background:#222;color:#ddd;border:1px solid #444;border-radius:6px;padding:5px 8px}
 input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre-wrap;font:13px monospace;color:#9c9}
-</style></head><body><h1 id="h">verpixeld speaker</h1>
+</style></head><body><h1 id="h">Phosphor</h1>
 <fieldset><legend>Now</legend><div id="st">...</div></fieldset>
 <fieldset><legend>Radio</legend>
 <label>Source <span><button id="srcV" onclick="rc({src:'v'})">verpixeld</button> <button id="srcR" onclick="rc({src:'r'})">Radio</button></span></label>
@@ -68,7 +68,7 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre
 <fieldset><legend>Wi-Fi</legend><label>Network <select id="ssid" style="flex:1"></select>
 <button onclick="scan()">Scan</button></label><label>Password <input type="password" id="pass" style="flex:1"></label>
 <button onclick="wifi()">Connect and restart</button></fieldset>
-<fieldset><legend>System</legend><label>Name <input id="name" placeholder="verpixeld-speaker-xxxx"></label>
+<fieldset><legend>System</legend><label>Name <input id="name" placeholder="phosphor-xxxx"></label>
 <label>Firmware <input type="file" id="fw" accept=".bin"><button onclick="upd()">Update</button></label>
 <button onclick="fetch('/reboot',{method:'POST'})">Restart</button> <span class="k" id="msg"></span></fieldset>
 <script>
@@ -150,7 +150,7 @@ struct Net {
 
   void begin(bool forceSetup) {
     uint64_t mac = ESP.getEfuseMac();
-    snprintf(g_apName, sizeof g_apName, "verpixeld-speaker-%02x%02x", (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
+    snprintf(g_apName, sizeof g_apName, "phosphor-%02x%02x", (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
     WiFi.persistent(false);
     WiFi.setHostname(g_hostname);
     WiFi.onEvent([](arduino_event_id_t e, arduino_event_info_t info) {
@@ -497,6 +497,8 @@ struct Net {
       if (!ok) { web->send(202, "text/plain", String("not yet: ") + pictures.lastLog); return; }
       web->send_P(200, "image/x-portable-bitmap", (const char *)img, 9 + PicBytes);
     });
+    // The start screen once more (to look at it, or for a screenshot: /screen about 2.4 s later).
+    web->on("/splash", HTTP_GET, [this]() { vfd.replaySplash(); web->send(200, "text/plain", "ok"); });
     // The songs played lately (radio titles, AirPlay), the newest first.
     web->on("/history", HTTP_GET, [this]() {
       String j = "[";
@@ -546,6 +548,15 @@ struct Net {
         saveSoon();
       }
       web->send(200, "text/plain", String("view ") + cfg.view + ": " + ViewNames[cfg.view % Views]);
+    });
+    // /preview?n=<view or scene>: shows it for 10 s while something plays, without changing a setting
+    // (screenshots, a look at a scene); n=-1 ends it.
+    web->on("/preview", HTTP_ANY, [this]() {
+      int n = web->hasArg("n") ? web->arg("n").toInt() : -1;
+      g_previewView = n >= 0 && n < Views ? n : -1;
+      g_previewUntil = millis() + 10000;
+      if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
+      web->send(200, "text/plain", g_previewView >= 0 ? ViewNames[g_previewView] : "off");
     });
     // The knob from a browser or a script (tests, a remote): /ui?e=turn|click|double|hold|long|pressturn&d=n
     web->on("/ui", HTTP_ANY, [this]() {

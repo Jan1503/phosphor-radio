@@ -435,7 +435,7 @@ struct Radio {
     HTTPClient http;
     http.setTimeout(6000);
     http.setConnectTimeout(4000);
-    http.setUserAgent("verpixeld-speaker/" FW_VERSION);
+    http.setUserAgent("phosphor/" FW_VERSION);
     http.useHTTP10(true);                // no chunked answer: the JSON parser reads the stream as it is
     if (!http.begin(client, hostName, 80, path)) return -1;
     int code = http.GET();

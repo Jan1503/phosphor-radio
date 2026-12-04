@@ -102,6 +102,37 @@ struct Vfd {
     if (pages) lastFlushUs = micros() - t0;   // the time of the last real transfer, for the status line
   }
 
+  /** Phosphor's logo: a glowing dot sending waves (radio, the tube's phosphor), the name, what it plays.
+   *  t = ms since it came up: the waves go out one by one (all of them from 1.2 s). */
+  void drawLogo(uint32_t t) {
+    const int cx = 16, cy = 25;
+    g.drawDisc(cx, cy, 3);
+    static const uint8_t R[3] = {7, 11, 15};
+    for (int i = 0; i < 3; i++) {
+      if (t < 450u + 250u * i) break;
+      g.drawCircle(cx, cy, R[i], U8G2_DRAW_UPPER_RIGHT | U8G2_DRAW_LOWER_RIGHT);
+      g.drawCircle(cx, cy, R[i], U8G2_DRAW_UPPER_LEFT | U8G2_DRAW_LOWER_LEFT);
+      // Open at top and bottom, as waves are: a few dots taken out of each ring.
+      g.setDrawColor(0);
+      g.drawBox(cx - R[i] / 2, cy - R[i] - 1, R[i] + 1, 3);
+      g.drawBox(cx - R[i] / 2, cy + R[i] - 1, R[i] + 1, 3);
+      g.setDrawColor(1);
+    }
+    g.setFont(u8g2_font_logisoso16_tr);
+    const char *name = "PHOSPHOR";
+    int nw = g.getStrWidth(name);
+    int nx = 34 + (94 - nw) / 2;
+    g.drawStr(nx, 33, name);
+    g.drawHLine(nx, 37, nw);                    // a fine line under the name, as on a hi-fi front
+    g.setFont(u8g2_font_4x6_tf);
+    static const char Sub[] = "radio \xC2\xB7 airplay \xC2\xB7 verpixeld";
+    g.drawUTF8((128 - g.getUTF8Width(Sub)) / 2, 50, Sub);
+    g.drawStr((128 - g.getStrWidth(FW_VERSION)) / 2, 61, FW_VERSION);
+  }
+
+  /** Shows the start screen again (web: /splash), for a look at it. */
+  void replaySplash() { splashUntil = millis() + 2500; }
+
   void splash(const char *a, const char *b) {
     if (!cfg.vfd || !ready) return;
     g.clearBuffer();
@@ -430,7 +461,7 @@ struct Vfd {
   void drawLines(const char *a, const char *b, const char *c) {
     g.setFont(u8g2_font_7x13B_tf);
     g.drawUTF8(0, 14, a);
-    // 5 px wide: "verpixeld-speaker-f798" (22 characters) needs 110 of the 128 dots.
+    // 5 px wide: "phosphor-f798" (13 characters) needs 65 of the 128 dots.
     g.setFont(u8g2_font_5x8_tf);
     g.drawUTF8(0, 34, b);
     g.drawUTF8(0, 50, c);
@@ -644,12 +675,10 @@ void Vfd::frame(uint32_t now) {
   bool splash = (int32_t)(now - splashUntil) < 0;
 
   if (splash) {
-    // Glow-on as a tube that warms up: the letters come up dot by dot, the light rises and flickers twice.
-    g.setFont(u8g2_font_helvB12_tf);
-    g.drawStr((128 - g.getStrWidth("verpixeld")) / 2, 30, "verpixeld");
-    g.setFont(u8g2_font_6x10_tf);
-    g.drawStr((128 - g.getStrWidth("speaker " FW_VERSION)) / 2, 46, "speaker " FW_VERSION);
+    // Glow-on as a tube that warms up: the letters come up dot by dot, the light rises and flickers twice;
+    // the emblem's waves go out one after the other.
     uint32_t t = now - (splashUntil - 2500);
+    drawLogo(t);
     dissolve(t / 1000.0f, 0x51A5);
     level = max<int>(level, 15 - (int)(t / 80));
     if ((t > 300 && t < 360) || (t > 620 && t < 660)) level = 15;
@@ -720,6 +749,7 @@ void Vfd::frame(uint32_t now) {
         int k = cfg.sceneMin ? (now - animSince) / (cfg.sceneMin * 60000u) : 0;
         view = FirstScene + (cfg.anim - 1 + k) % SceneCount;
       }
+      if (g_previewView >= 0 && (int32_t)(now - g_previewUntil) < 0) view = g_previewView;
       static int shownView = -1;
       static uint32_t viewSince = 0;
       if (view != shownView) { shownView = view; viewSince = now; }
