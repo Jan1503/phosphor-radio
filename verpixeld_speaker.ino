@@ -34,7 +34,7 @@
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 
-#define FW_VERSION "spk-0.6"
+#define FW_VERSION "spk-0.7.2"
 
 #include "Board.h"
 
@@ -56,8 +56,10 @@ struct Settings {
   int8_t treble = 0;          // high shelf at 6 kHz, -6..+6 dB
   int8_t balance = 0;         // -10 (left only) .. +10 (right only)
   uint8_t view = 0;           // 0 now playing, 1 VU needles, 2 LED level, 3 spectrum, 4 scope, 5 goniometer, 6 clock
-  bool idleStars = true;      // idle: starfield with a drifting clock (else the plain clock)
-  uint8_t sceneMin = 0;       // scenes change by themselves every n minutes (0 = no)
+  uint8_t idleMode = 1;       // idle: 0 the plain clock, 1 starfield with a drifting clock, 2 the scenes in turn
+  uint8_t sceneMin = 0;       // the animations change among themselves every n minutes (0 = no)
+  uint8_t anim = 0;           // the animation (Pioneer scene) the view gives way to: 0 none, 1.. the scenes
+  uint8_t animAfter = 2;      // ... after this many minutes without the knob, while something plays
   bool nightDim = true;       // 22:00 to 7:00 the display is darker
 };
 static Settings cfg;
@@ -83,8 +85,11 @@ static void loadSettings() {
   cfg.treble = prefs.getChar("treb", 0);
   cfg.balance = prefs.getChar("bal", 0);
   cfg.view = prefs.getUChar("view", 0);
-  cfg.idleStars = prefs.getBool("stars", true);
+  cfg.idleMode = prefs.getUChar("idlem", prefs.getBool("stars", true) ? 1 : 0);
   cfg.sceneMin = prefs.getUChar("scmin", 0);
+  cfg.anim = prefs.getUChar("anim", 0);
+  cfg.animAfter = prefs.getUChar("animaft", 2);
+  if (cfg.view >= 7) { cfg.anim = cfg.view - 6; cfg.view = 0; }   // a scene as the view (before 0.7): now the animation
   cfg.nightDim = prefs.getBool("night", true);
   prefs.end();
 }
@@ -109,8 +114,10 @@ static void saveSettings() {
   prefs.putChar("treb", cfg.treble);
   prefs.putChar("bal", cfg.balance);
   prefs.putUChar("view", cfg.view);
-  prefs.putBool("stars", cfg.idleStars);
+  prefs.putUChar("idlem", cfg.idleMode);
   prefs.putUChar("scmin", cfg.sceneMin);
+  prefs.putUChar("anim", cfg.anim);
+  prefs.putUChar("animaft", cfg.animAfter);
   prefs.putBool("night", cfg.nightDim);
   prefs.end();
 }
@@ -218,10 +225,10 @@ static const char *resetReason() {
     case ESP_RST_POWERON: return "power on";
     case ESP_RST_SW: return "restart";
     case ESP_RST_PANIC: return "crash";
-    case ESP_RST_INT_WDT: return "watchdog (interrupt)";
-    case ESP_RST_TASK_WDT: return "watchdog (task)";
+    case ESP_RST_INT_WDT: return "watchdog int";
+    case ESP_RST_TASK_WDT: return "watchdog task";
     case ESP_RST_WDT: return "watchdog";
-    case ESP_RST_BROWNOUT: return "brown-out (power)";
+    case ESP_RST_BROWNOUT: return "brown-out";
     case ESP_RST_DEEPSLEEP: return "deep sleep";
     case ESP_RST_USB: return "USB";
     default: return "other";
@@ -229,6 +236,10 @@ static const char *resetReason() {
 }
 static TaskHandle_t g_vfdTask = nullptr;   // the display task, woken at once for the volume overlay
 static volatile bool g_volumeOverlay = false;
+// The knob: when it was used last (the animation waits for quiet), and whether an animation shows (then a
+// click only leaves it).
+static volatile uint32_t g_lastKnob = 0;
+static volatile bool g_animShown = false;
 static uint32_t g_volumeShownAt = 0;
 
 // Defined further down (Menu.h, Net.h), used by the display.

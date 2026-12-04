@@ -72,7 +72,7 @@ shows the address while verpixeld has not been seen.
 | Encoder | Action |
 |---|---|
 | turn | volume (2 per detent, 4 when turned quickly) |
-| click | play / pause (radio: stop / play) |
+| click | play / pause (radio: stop / play); during an animation it only ends the animation |
 | double click | mute on/off |
 | press + turn | next / previous (radio: next / previous favorite) |
 | hold 0.6 s | menu |
@@ -89,7 +89,7 @@ in place: click, turn, click again. The menu closes after 15 s (search: 40 s).
 | verpixeld | verpixeld's favorites and radio lists, wall (layouts, on/off, visualizer, brightness), its sleep timer and alarm, playback (shuffle, repeat, remember song) |
 | Alarm | the board's two alarms: on/off, time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (last station, a favorite, a beep), volume, "Try it now" |
 | Sound | bass and treble (shelves at 150 Hz and 6 kHz, ±6 dB), balance, stereo/mono, test tone left/right |
-| Display | brightness, view (13, see below), scenes change by themselves (no, 1, 5, 15, 30 min), idle picture (stars or clock), darker at night |
+| Display | brightness, view (7, see below; never changes by itself), animation (off or one of the scenes), animation after (1-30 min without the knob while something plays), animations change (off, 1, 5, 15, 30 min), idle picture (clock, stars or the scenes in turn), darker at night |
 | Setup | standby, IP, Wi-Fi, buffer, verpixeld seen, firmware, restart |
 
 **Search (letter wheel):** as on old hi-fi tuners: turn = letter (OK, DEL, space, A-Z, 0-9, & - . '),
@@ -186,15 +186,24 @@ only AirPlay 2 uses, get 501); RTP on UDP 6000 (audio), 6001 (control: lost pack
 1.5 s of buffer, the player's ring adds 0.25 s. The buffer level is measured 2 s after the start and held
 there by dropping or repeating a single sample now and then (the phone's clock against the I2S clock). The
 ALAC decoder is David Hammerton's `alac.c` (MIT licence, as in shairport-sync), changed to take its buffers
-from internal RAM first and to report missing memory. Not there: AirPlay 2 (multi-room), cover art,
-password.
+from internal RAM first and to report missing memory. Not there: AirPlay 2 (multi-room), password.
+
+Pause and play from the knob (as the iPhone does it, 04.12.): a click pauses on the board at once (the
+phone's own stop would come ~2 s later) and asks the phone to pause (DACP). The phone keeps sending silence
+and ends the session (TEARDOWN) ~7 s later; the board then stays "parked" on AirPlay for 3 minutes with the
+song shown, and a click asks the phone to play, which connects anew. Another source, standby or the 3
+minutes let it go. Packets from before a FLUSH, and late ones asked for again, never restart an empty
+buffer; a run of 8 or more missing packets (the phone went on further along) is skipped at once. The
+phone's remote is looked up (mDNS SRV, then PTR) when it starts to play, in a task of its own, so the
+sound never waits for it. `/airplaylog` lists the last 48 events (requests and answers, flushes, playout
+starts, the buffer running dry, the remote).
 
 Tested 03.12. with a sender of our own (RSA key exchange, AES, ALAC frames of 352 samples, metadata,
 progress): the Apple-Response checks out with the public key; 3131 of 3132 packets came over Wi-Fi and
 decoded bit-exactly (CRC-32 of every packet against ffmpeg's decoding; the one missing was lost on Wi-Fi).
 The compressed ALAC path decoded 100 frames from ffmpeg's encoder bit-exactly too (about 18 % of one core in
-real time). Not tested yet: a real iPhone, DACP remote control. `/status` has an `airplay` block (packets,
-asked again, lost, late, drift corrections).
+real time). Tested 04.12. with an iPhone: plays, pause and play from the knob and from the phone, volume
+both ways. `/status` has an `airplay` block (packets, asked again, lost, late, drift corrections, parked).
 
 ## Web page and update
 
@@ -227,17 +236,19 @@ off. In mono with one amp, the amplifier is switched off after 2 s of silence.
 **Views** (full screen, levels before the volume, 0 VU = -12 dBFS RMS): two VU instruments with the VU
 scale, a heavy red zone, peak LED and a sprung needle that overshoots a hair; a deck-style LED meter with
 peak hold and a scale stretched near 0 dB; 32 spectrum columns with falling peak caps and an automatic
-range; a triggered scope with automatic gain; a goniometer with L/R levels and correlation. Idle: a
-starfield with a drifting clock.
+range; a triggered scope with automatic gain; a goniometer with L/R levels and correlation; a big clock.
+Idle: the clock, a starfield with a drifting clock, or the scenes in turn.
 
-**Scenes** (views 7-12, small animated pictures in the manner of 2000s car-radio displays, own motifs drawn
+**Animations** (the scenes 7-12, small animated pictures in the manner of 2000s car-radio displays, own motifs drawn
 from lines and sines, with the title and the clock in a strip on top): dolphins leaping out of rolling
 waves (higher when it is loud), a flight over mountain ridges, a city at night, underwater with fish and
-bubbles, a 3D spectrum landscape on a floating horizon, a race track. "Scenes change by themselves" moves to
-the next one every n minutes, each change dissolving in.
+bubbles, a 3D spectrum landscape on a floating horizon, a race track. They are kept apart from the views:
+the view stays as chosen, and after "animation after" minutes without the knob (while something plays) the
+chosen animation takes over; "animations change" moves on to the next one every n minutes, each change
+dissolving in. The first use of the knob brings the view back (a click does nothing else).
 
-`GET /screen` returns the picture on the glass as a PBM (128x64), `/view?n=0..12` (GET or POST) switches
-the view, and `/ui?e=turn|click|double|hold|long|pressturn&d=<n>` works the knob, for screenshots and tests.
+`GET /screen` returns the picture on the glass as a PBM (128x64), `/view?n=0..12` (GET or POST) sets
+the view (7-12 set the animation), and `/ui?e=turn|click|double|hold|long|pressturn&d=<n>` works the knob, for screenshots and tests.
 `/alarm` (GET) gives alarms, sleep timer and standby; POST `i=<0|1>&on=&min=&days=&station=&vol=`,
 `test=<i>`, `stop=1`, `sleep=1` (next step) or `sleep=<min>`, `standby=0|1`.
 

@@ -87,7 +87,8 @@ static void sceneDolphins(U8G2 &g, uint32_t now) {
     for (int k = 0; k < 6; k++) {
       uint32_t h = hash32(row * 31 + k);
       int len = 2 + h % 5;
-      int x = (int)(fmodf((h % 128) + t * speed * (row % 2 ? 1 : -1) + 1280, 128.0f));
+      float fx = fmodf((h % 128) + t * speed * (row % 2 ? 1 : -1), 128.0f);   // negative for the left-going rows
+      int x = (int)(fx < 0 ? fx + 128 : fx);
       g.drawHLine(x, y, min(len, 128 - x));
     }
   }
@@ -244,14 +245,20 @@ static void sceneUnderwater(U8G2 &g, uint32_t now) {
       py = ny;
     }
   }
-  // Fish: each with its own depth, size, speed and way.
+  // Fish: each with its own depth, size, speed and way. The way is added up frame by frame: computed as
+  // time x speed, a speed that follows the loudness threw them back and forth across the glass (04.12.).
+  static float way[5];
+  static uint32_t last = 0;
+  float dt = last ? min(0.2f, (now - last) / 1000.0f) : 0;
+  last = now;
   for (int i = 0; i < 5; i++) {
     uint32_t h = hash32(i * 977 + 3);
     bool right = h & 1;
     float speed = 8 + h % 14 + lv * 10;
     int size = (h >> 3) % 3;
     float span = 128 + 40;
-    float p = fmodf(t * speed + (h >> 5) % 160, span);
+    way[i] = fmodf(way[i] + speed * dt, span);
+    float p = fmodf(way[i] + (h >> 5) % 160, span);
     int x = right ? (int)(p - 20) : (int)(128 + 20 - p);
     int y = 16 + (h >> 9) % 36 + (int)(sinf(t * 1.5f + i) * 2);
     fish(g, x, y, size, right);

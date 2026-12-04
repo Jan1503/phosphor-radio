@@ -82,6 +82,7 @@ struct AirPlay {
   // progress: RTP times of start, now and end (from SET_PARAMETER), and when it came
   volatile uint32_t progStart = 0, progNow = 0, progEnd = 0, progAt = 0;
   volatile bool paused = false;                  // FLUSH without new sound
+  volatile bool parked = false;                  // paused and let go by the phone, see below
   // statistics
   volatile uint32_t packets = 0, resent = 0, asked = 0, lost = 0, late = 0, badFrames = 0, drift = 0;
   volatile uint32_t pcmSum = 0;                  // sum of the CRC-32 of every decoded packet (a test checks it)
@@ -92,6 +93,13 @@ struct AirPlay {
   volatile int32_t highest = -1;                 // the newest packet's extended sequence number
   volatile int32_t playSeq = -1;                 // the next one to play
   volatile bool flushReq = false;
+  // Paused and let go: the iPhone ends the session (TEARDOWN) some seconds after a pause. The board stays on
+  // AirPlay with the song shown, so a click can start the phone again (it then connects anew).
+  uint32_t parkedUntil = 0;
+  // Paused from the knob: the iPhone keeps sending (silence) after a DACP pause and ends the session
+  // ~7 s later (TEARDOWN); its packets must not lift the pause. Only the knob's play (or a new session) does.
+  volatile bool knobPause = false;
+  volatile int32_t flushSeq = -1;                // after a FLUSH: packets before this one are old
   volatile uint32_t lastPacketAt = 0;
 
   int lsock = -1, csock = -1, audioSock = -1, ctrlSock = -1, timeSock = -1;
@@ -185,10 +193,39 @@ struct AirPlay {
     else snprintf(t, n, "AirPlay \xC2\xB7 %s", who);
   }
 
+  /** The phone gave a remote (DACP-ID): the knob can work it. */
+  bool canRemote() const {
+#if HAS_RADIO
+    return dacpId[0] != 0;
+#else
+    return false;
+#endif
+  }
+
   /** The knob on the phone (DACP): "playpause", "nextitem", "previtem" or a volume. */
   void remote(const char *cmd) {
 #if HAS_RADIO
-    if (!active || !dacpId[0]) return;
+    if ((!active && !parked) || !dacpId[0]) return;
+    if (!strcmp(cmd, "playpause") && active) {
+      if (!paused) {
+        // Pause here at once: the phone's own stop reaches the speaker only ~2 s later (its buffer).
+        if (progAt) {
+          progNow += (uint32_t)((uint64_t)(millis() - progAt) * 441 / 10);
+          progAt = millis();
+        }
+        paused = true;
+        knobPause = true;
+        log("knob: pause");
+        flushReq = true;
+      } else {
+        // Play: take the phone's sound again from the next packet on.
+        knobPause = false;
+        log("knob: play");
+        flushReq = true;
+      }
+      if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
+    }
+    if (parked) log("knob: %s while parked", cmd);
     snprintf(dacpCmd, sizeof dacpCmd, "%s", cmd);
     dacpPending = true;
 #endif
@@ -232,25 +269,45 @@ struct AirPlay {
     if (!active) {
       active = true;
       packets = resent = asked = lost = late = badFrames = drift = pcmSum = 0;
-      claimSource();
-      Serial.printf("[airplay] %s plays\n", client[0] ? client : "a sender");
+      knobPause = false;
+      if (parked && radio.source == SRC_AIRPLAY) {   // back after a pause: the source is ours already
+        audio.switchSource(true, 44100);
+        g_standby = false;
+      } else {
+        claimSource();
+      }
+      parked = false;
+      log("%s plays", client[0] ? client : "a sender");
+      // Look up the phone's remote now, so the knob works at the first click.
+      if (dacpId[0] && !dacpPort) { dacpCmd[0] = 0; dacpPending = true; }
     }
     paused = false;
+    // The 30 s silence check counts from here: the last session's time sent every new phone away at once.
+    lastPacketAt = millis();
     resetBuffer();
     flushReq = true;
     if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
   }
 
-  void endStream() {
+  /** park: the phone ended the session while paused; keep the source and the song for a click on play. */
+  void endStream(bool park = false) {
     if (!active) return;
     active = false;
     streaming = false;
     resetBuffer();
+    if (park && radio.source == SRC_AIRPLAY) {
+      parked = true;
+      parkedUntil = millis() + 3 * 60000u;   // then back to verpixeld or the radio
+      log("paused, waiting for play");
+      if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
+      return;
+    }
     releaseSource();
     title[0] = artist[0] = album[0] = 0;
     progAt = 0;
     dacpPort = 0;
-    Serial.println("[airplay] ended");
+    parked = false;
+    log("ended");
     if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
   }
 
@@ -307,8 +364,36 @@ struct AirPlay {
     }
   }
 
+  // ---- a short log of what senders did, for /airplaylog (and Serial) ----
+  static const int LogLines = 48;
+  char logBuf[LogLines][96];
+  int logNext = 0, logCount = 0;
+  char curReq[72] = "";
+  void log(const char *fmt, ...) {
+    char *l = logBuf[logNext];
+    int n = snprintf(l, 96, "%7lu ", (unsigned long)(millis() / 100) );
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(l + n, 96 - n, fmt, ap);
+    va_end(ap);
+    Serial.printf("[airplay] %s\n", l);
+    logNext = (logNext + 1) % LogLines;
+    if (logCount < LogLines) logCount++;
+  }
+  /** The log, oldest first (time in tenths of a second since start). */
+  String logText() {
+    String t;
+    for (int i = 0; i < logCount; i++) {
+      t += logBuf[(logNext - logCount + i + LogLines) % LogLines];
+      t += '\n';
+    }
+    return t;
+  }
+
   void reply(const char *cseq, int code, const char *extra, const char *body = nullptr,
              const char *type = nullptr) {
+    // The phone's OPTIONS every 2 s while it plays would push everything else out of the log.
+    if (!(active && !strncmp(curReq, "OPTIONS", 7) && code == 200)) log("%s -> %d", curReq, code);
     char h[1024];
     int n = snprintf(h, sizeof h, "RTSP/1.0 %d %s\r\nCSeq: %s\r\nServer: AirTunes/105.1\r\n%s", code,
                      code == 200 ? "OK" : code == 501 ? "Not Implemented" : "Bad Request", cseq, extra ? extra : "");
@@ -349,14 +434,14 @@ struct AirPlay {
     char v[600];
     l16 = false;
     if (sdpLine(sdp, "a=rtpmap:", v, sizeof v) && strstr(v, "L16")) l16 = true;
-    else if (!strstr(v, "AppleLossless")) { Serial.printf("[airplay] codec %s not supported\n", v); return false; }
+    else if (!strstr(v, "AppleLossless")) { log("codec %s not supported", v); return false; }
     if (!l16) {
       // a=fmtp:96 352 0 16 40 10 14 2 255 0 0 44100
       int pt = 0, fl = 352, v7a = 0, ss = 16, hm = 40, ih = 10, km = 14, ch = 2, mr = 255, mf = 0, br = 0, sr = 44100;
       if (sdpLine(sdp, "a=fmtp:", v, sizeof v))
         sscanf(v, "%d %d %d %d %d %d %d %d %d %d %d %d", &pt, &fl, &v7a, &ss, &hm, &ih, &km, &ch, &mr, &mf, &br, &sr);
       if (fl != ApFrames || ss != 16 || ch != 2 || sr != 44100) {
-        Serial.printf("[airplay] format %d/%d/%d/%d not supported\n", fl, ss, ch, sr);
+        log("format %d/%d/%d/%d not supported", fl, ss, ch, sr);
         return false;
       }
       if (alac) alac_free(alac);
@@ -373,7 +458,7 @@ struct AirPlay {
       alac->setinfo_86 = br;
       alac->setinfo_8a_rate = sr;
       if (!alac_allocate_buffers(alac)) {
-        Serial.println("[airplay] no memory for the decoder");
+        log("no memory for the decoder");
         alac_free(alac);
         alac = nullptr;
         return false;
@@ -387,12 +472,12 @@ struct AirPlay {
       mbedtls_rsa_set_padding(rsa, MBEDTLS_RSA_PKCS_V21, MBEDTLS_MD_SHA1);
       size_t kl = 0;
       int e = el == 256 ? mbedtls_rsa_pkcs1_decrypt(rsa, apRng, nullptr, &kl, enc, key, sizeof key) : -1;
-      if (e != 0 || kl != 16) { Serial.printf("[airplay] AES key not read (%d, %u)\n", e, (unsigned)kl); return false; }
+      if (e != 0 || kl != 16) { log("AES key not read (%d, %u)", e, (unsigned)kl); return false; }
       mbedtls_aes_setkey_dec(&aes, key, 128);
       if (!sdpLine(sdp, "a=aesiv:", v, sizeof v) || b64dec(v, aesIv, sizeof aesIv) != 16) return false;
       encrypted = true;
     }
-    Serial.printf("[airplay] %s, %s\n", l16 ? "PCM" : "ALAC", encrypted ? "encrypted" : "plain");
+    log("%s, %s", l16 ? "PCM" : "ALAC", encrypted ? "encrypted" : "plain");
     return true;
   }
 
@@ -401,6 +486,10 @@ struct AirPlay {
   void handleRequest(char *req, const char *body, int blen) {
     char method[24] = "", cseq[16] = "0", v[200];
     sscanf(req, "%23s", method);
+    {
+      size_t l = strcspn(req, "\r\n");
+      snprintf(curReq, sizeof curReq, "%.*s", (int)min(l, sizeof curReq - 1), req);
+    }
     char *hdrs = strstr(req, "\r\n");
     hdrs = hdrs ? hdrs + 2 : req;
     header(hdrs, "CSeq", cseq, sizeof cseq);
@@ -444,12 +533,17 @@ struct AirPlay {
       snprintf(extra + el, sizeof extra - el, "Audio-Latency: 11025\r\n");
       reply(cseq, 200, extra);
     } else if (!strcmp(method, "FLUSH")) {
+      header(hdrs, "RTP-Info", v, sizeof v);
+      log("flush at %s (buffer %ld..%ld)", v, (long)playSeq, (long)highest);
+      const char *fs = strstr(v, "seq=");
+      flushSeq = fs ? (atoi(fs + 4) & 0xFFFF) : -1;
+      resetBuffer();   // here at once, so a packet still on its way meets the FLUSH's check
       paused = true;
       flushReq = true;
       reply(cseq, 200, extra);
     } else if (!strcmp(method, "TEARDOWN")) {
       reply(cseq, 200, extra);
-      endStream();
+      endStream(paused);
     } else if (!strcmp(method, "SET_PARAMETER")) {
       header(hdrs, "Content-Type", v, sizeof v);
       if (!strncmp(v, "text/parameters", 15)) params(body, blen);
@@ -518,7 +612,7 @@ struct AirPlay {
   void readRtsp() {
     int k = recv(csock, rbuf + rlen, RBufSize - 1 - rlen, 0);
     if (k <= 0) {
-      Serial.println("[airplay] sender closed");
+      log("sender closed (%d, errno %d)", k, k < 0 ? errno : 0);
       closeClient();
       endStream();
       return;
@@ -596,11 +690,21 @@ struct AirPlay {
 
   void rtp(const uint8_t *d, int len, bool again) {
     if (len < 13 || !active) return;
+    if (knobPause) return;
     if ((d[1] & 0x7F) != 0x60) return;
     uint16_t seq = (uint16_t)d[2] << 8 | d[3];
     const uint8_t *pay = d + 12;
     int plen = len - 12;
     int32_t hi = highest;
+    if (hi < 0) {
+      // An empty buffer (start, FLUSH) begins with a fresh packet: not with one asked for again that comes
+      // late, and not with one from before the FLUSH. Either would set the start far back, and the
+      // playout would then wait for hundreds of packets that never come (pause, play: silence, 04.12.).
+      if (again) return;
+      int16_t behind = flushSeq >= 0 ? (int16_t)(seq - (uint16_t)flushSeq) : 0;
+      if (behind < 0 && behind > -ApSlots) { late++; return; }   // far off: trust the packet, not the FLUSH
+      flushSeq = -1;
+    }
     int32_t ext = hi < 0 ? 0x10000 + seq : hi + (int16_t)(seq - (uint16_t)hi);
     if (hi >= 0 && (ext - hi > ApSlots || hi - ext > ApSlots)) {
       // A jump (the sender restarted the stream without FLUSH): start over here.
@@ -615,7 +719,12 @@ struct AirPlay {
     if (!again && hi >= 0 && ext > hi + 1) {
       int miss = ext - hi - 1;
       if (miss <= 64) askAgain((hi + 1) & 0xFFFF, miss);
-      else lost += miss;
+      else { lost += miss; log("gap of %d packets at %u", miss, seq); }
+    }
+    if (!again && hi < 0) log("first packet %u%s", seq, paused ? ", playing again" : "");
+    if (!again && paused) {       // the sender goes on after a pause without a new RECORD
+      if (progAt) progAt = millis();
+      paused = false;
     }
 
     static uint8_t plain[2048];
@@ -675,30 +784,78 @@ struct AirPlay {
 
   // ------------------------------------------------------------------------------------ DACP
 
+  /** The phone's remote port: "iTunes_Ctrl_<DACP-ID>._dacp._tcp", asked for by name (SRV) first, then by
+   *  listing all "_dacp._tcp" (some phones answer only one of the two). 0 = not found. */
+  uint16_t findRemote(const char *id) {
+    char want[48];
+    snprintf(want, sizeof want, "iTunes_Ctrl_%s", id);
+    uint16_t port = 0;
+    for (int tries = 0; tries < 2 && !port; tries++) {
+      mdns_result_t *res = nullptr;
+      if (mdns_query_srv(want, "_dacp", "_tcp", 1000, &res) == ESP_OK && res) port = res->port;
+      if (res) mdns_query_results_free(res);
+      if (port) break;
+      res = nullptr;
+      if (mdns_query_ptr("_dacp", "_tcp", 1500, 20, &res) == ESP_OK) {
+        for (mdns_result_t *r = res; r; r = r->next)
+          if (r->instance_name && !strcasecmp(r->instance_name, want)) port = r->port;
+      }
+      if (res) mdns_query_results_free(res);
+    }
+    return port;
+  }
+
+  /** In its own task: the lookup and the HTTP call take up to seconds, and the network task must keep
+   *  taking the sound meanwhile (it lost ~190 packets per click, 04.12.). An empty command only looks up. */
+  volatile bool remoteBusy = false;
+  static void remoteTask(void *arg) {
+    AirPlay *a = (AirPlay *)arg;
+    a->runRemote();
+    a->remoteBusy = false;
+    vTaskDelete(nullptr);
+  }
+
   void runRemote() {
     dacpPending = false;
-    if (!dacpId[0] || !clientIp) return;
+    char id[24], cmd[64], ar[24];
+    snprintf(id, sizeof id, "%s", dacpId);
+    snprintf(cmd, sizeof cmd, "%s", dacpCmd);
+    snprintf(ar, sizeof ar, "%s", activeRemote);
+    uint32_t ipNum = clientIp;
+    if (!id[0] || !ipNum) return;
+    // The last phone's port: iOS keeps its DACP-ID and usually the port, and its mDNS answers come and go.
+    static char knownId[24] = "";
+    static uint16_t knownPort = 0;
+    if (!dacpPort && knownPort && !strcmp(knownId, id)) dacpPort = knownPort;
     if (!dacpPort) {
-      // "_dacp._tcp" as "iTunes_Ctrl_<DACP-ID>" on the phone.
-      mdns_result_t *res = nullptr;
-      if (mdns_query_ptr("_dacp", "_tcp", 1500, 20, &res) == ESP_OK) {
-        char want[48];
-        snprintf(want, sizeof want, "iTunes_Ctrl_%s", dacpId);
-        for (mdns_result_t *r = res; r; r = r->next)
-          if (r->instance_name && !strcasecmp(r->instance_name, want)) dacpPort = r->port;
-        mdns_query_results_free(res);
+      uint32_t t0 = millis();
+      dacpPort = findRemote(id);
+      if (!dacpPort) {
+        log("phone's remote not found (%lu ms)", (unsigned long)(millis() - t0));
+        if (cmd[0] && strncmp(cmd, "setproperty", 11)) toast("Phone not reachable");
+        return;
       }
-      if (!dacpPort) { Serial.println("[airplay] phone's remote not found"); return; }
+      log("phone's remote on port %u (%lu ms)", dacpPort, (unsigned long)(millis() - t0));
+      snprintf(knownId, sizeof knownId, "%s", id);
+      knownPort = dacpPort;
     }
+    if (!cmd[0]) return;
     WiFiClient c;
-    IPAddress ip(clientIp);
-    if (!c.connect(ip, dacpPort, 1500)) { dacpPort = 0; return; }
+    IPAddress ip(ipNum);
+    if (!c.connect(ip, dacpPort, 1500)) {
+      log("remote %s: no connection to port %u", cmd, dacpPort);
+      if (strncmp(cmd, "setproperty", 11)) toast("Phone not reachable");
+      dacpPort = 0;
+      knownPort = 0;
+      return;
+    }
     c.printf("GET /ctrl-int/1/%s HTTP/1.1\r\nHost: %s:%u\r\nActive-Remote: %s\r\nConnection: close\r\n\r\n",
-             dacpCmd, ip.toString().c_str(), dacpPort, activeRemote);
+             cmd, ip.toString().c_str(), dacpPort, ar);
     uint32_t t0 = millis();
     while (c.connected() && !c.available() && millis() - t0 < 1500) delay(5);
     String line = c.readStringUntil('\n');
-    Serial.printf("[airplay] remote %s: %s\n", dacpCmd, line.c_str());
+    line.trim();
+    log("remote %s: %s", cmd, line.c_str());
     c.stop();
   }
 
@@ -735,6 +892,7 @@ struct AirPlay {
           socklen_t fl = sizeof from;
           int s = accept(lsock, (sockaddr *)&from, &fl);
           if (s >= 0) {
+            log("connect %s%s", inet_ntoa(from.sin_addr), csock >= 0 ? ", the old one is dropped" : "");
             // A new sender takes over.
             if (csock >= 0) { closeClient(); endStream(); }
             csock = s;
@@ -742,7 +900,6 @@ struct AirPlay {
             client[0] = dacpId[0] = activeRemote[0] = 0;
             dacpPort = 0;
             setsockopt(csock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-            Serial.printf("[airplay] sender %s\n", inet_ntoa(from.sin_addr));
           }
         }
         if (csock >= 0 && FD_ISSET(csock, &rf)) readRtsp();
@@ -769,6 +926,17 @@ struct AirPlay {
         ntpNow(r + 24);
         sendTo(timeSock, remoteTiming, r, sizeof r);
       }
+      if (parked && (kick || radio.source != SRC_AIRPLAY || (int32_t)(now - parkedUntil) >= 0)) {
+        // Paused too long, or another source or standby chosen: let the phone go for good.
+        parked = false;
+        kick = false;
+        releaseSource();
+        title[0] = artist[0] = album[0] = 0;
+        progAt = 0;
+        paused = false;
+        log("let go");
+        if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
+      }
       if (kick || (active && radio.source != SRC_AIRPLAY)) {
         // Another source was chosen on the board: let the phone go.
         kick = false;
@@ -777,11 +945,17 @@ struct AirPlay {
       }
       // A sender gone without TEARDOWN (Wi-Fi lost): its connection stays open for a long time.
       if (active && !paused && lastPacketAt && now - lastPacketAt > 30000) {
-        Serial.println("[airplay] no sound for 30 s");
+        log("no sound for 30 s");
         closeClient();
         endStream();
       }
-      if (dacpPending) runRemote();
+      if (dacpPending && !remoteBusy) {
+        remoteBusy = true;
+        if (xTaskCreatePinnedToCore(remoteTask, "dacp", 6144, this, 1, nullptr, 0) != pdPASS) {
+          remoteBusy = false;
+          dacpPending = false;
+        }
+      }
     }
   }
 
@@ -807,9 +981,25 @@ struct AirPlay {
       if (hi < 0 || ps < 0) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
       int depth = hi - ps + 1;
       if (!started) {
+        // Begin at the first packet that is there (the first ones may have been lost, or the phone went on
+        // further along after a pause): only then count what is buffered.
+        if (depth > 0 && slots[ps & (ApSlots - 1)].seq != ps) {
+          xSemaphoreTake(slotLock, portMAX_DELAY);
+          if (playSeq == ps) {
+            while (ps < hi && slots[ps & (ApSlots - 1)].seq != ps) ps++;
+            playSeq = ps;
+          }
+          xSemaphoreGive(slotLock);
+          ps = playSeq;
+          depth = hi - ps + 1;
+        }
         // Wait for the buffer (or start with what came if the sender sends less, e.g. a short sound).
-        if (depth < ApStart && millis() - lastPacketAt < 400) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+        if (depth <= 0 || (depth < ApStart && millis() - lastPacketAt < 400)) {
+          vTaskDelay(pdMS_TO_TICKS(5));
+          continue;
+        }
         started = true;
+        log("playout from %ld, %d packets buffered", (long)ps, depth);
         avg = depth;
         startedAt = millis();
         calibrated = false;
@@ -817,6 +1007,18 @@ struct AirPlay {
       if (depth <= 0) {
         // Ran dry (the sender stopped, or Wi-Fi): wait for the buffer again. Never spin here: this task
         // has a higher priority than the idle task, and the task watchdog restarts the board (03.12.).
+        if (started) {
+          log("buffer ran dry at %ld (lost %lu, drift %lu)", (long)ps, (unsigned long)lost, (unsigned long)drift);
+          // The phone pauses by just stopping (no FLUSH): show it as paused, the time bar stops. The next
+          // packet clears it again.
+          if (millis() - lastPacketAt > 300) {
+            if (progAt) {   // keep the song position where it stopped
+              progNow += (uint32_t)((uint64_t)(millis() - progAt) * 441 / 10);
+              progAt = millis();
+            }
+            paused = true;
+          }
+        }
         started = false;
         streaming = false;
         vTaskDelay(pdMS_TO_TICKS(5));
@@ -824,6 +1026,20 @@ struct AirPlay {
       }
       // Missing: wait a moment for the packet asked for again while there is time, then silence.
       bool here = slots[ps & (ApSlots - 1)].seq == ps;
+      if (!here) {
+        // A long run missing (the phone paused without FLUSH and went on further along): those packets are
+        // not coming, jump to the next one there instead of waiting 40 ms for each (7 s of silence, 04.12.).
+        int run = 1;
+        while (run < depth && slots[(ps + run) & (ApSlots - 1)].seq != ps + run) run++;
+        if (run >= 8 && run < depth) {
+          xSemaphoreTake(slotLock, portMAX_DELAY);
+          if (playSeq == ps) playSeq = ps + run;
+          xSemaphoreGive(slotLock);
+          lost += run;
+          log("skipped %d missing packets at %ld", run, (long)ps);
+          continue;
+        }
+      }
       if (!here && depth > 20 && millis() - lastPacketAt < 1000) {
         static uint32_t waitSince = 0;
         static int32_t waitFor = -1;

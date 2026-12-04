@@ -558,6 +558,7 @@ void Vfd::task(void *) {
 
 void Vfd::frame(uint32_t now) {
   g.clearBuffer();
+  bool animNow = false;   // an animation on the glass in this frame (g_animShown, for the knob)
   bool playing = audio.live || (radio.source == SRC_RADIO ? radio.playing
                                 : radio.source == SRC_AIRPLAY ? airplay.active && !airplay.paused
                                                               : host.state == Playing);
@@ -611,24 +612,39 @@ void Vfd::frame(uint32_t now) {
       drawTuning(now);
       idle = false;
     } else if (idle) {
-      if (cfg.idleStars) {
+      if (cfg.idleMode == 2) {
+        // The scenes in turn, every n minutes as set (every minute when "off"); each change dissolves in.
+        uint32_t every = (cfg.sceneMin ? cfg.sceneMin : 1) * 60000u;
+        int scene = (now / every) % SceneCount;
+        static int shownIdle = -1;
+        static uint32_t idleSince = 0;
+        if (scene != shownIdle) { shownIdle = scene; idleSince = now; }
+        drawSceneView(scene, now);
+        if (now - idleSince < 700) dissolve((now - idleSince) / 700.0f, 0xC0FFEE + scene);
+      } else if (cfg.idleMode == 1) {
         char c[8];
         clockText(c, sizeof c, false);
         viewStars(g, now, c);
       } else {
         drawIdle(now);
       }
-    } else if (cfg.view >= FirstScene && cfg.view < FirstScene + SceneCount) {
-      // Scenes change by themselves every n minutes if set; each change dissolves in.
-      int scene = cfg.view - FirstScene;
-      static int shownScene = -1;
-      static uint32_t sceneSince = 0;
-      if (cfg.sceneMin) scene = (scene + now / (cfg.sceneMin * 60000u)) % SceneCount;
-      if (scene != shownScene) { shownScene = scene; sceneSince = now; }
-      drawSceneView(scene, now);
-      if (now - sceneSince < 700) dissolve((now - sceneSince) / 700.0f, 0xC0FFEE + scene);
     } else {
-      switch (cfg.view) {
+      // The view as chosen; after cfg.animAfter quiet minutes while something plays, the animation (a Pioneer
+      // scene), which goes on to the next scene every cfg.sceneMin minutes if set. Each change dissolves in.
+      int view = cfg.view % FirstScene;
+      static uint32_t animSince = 0;
+      bool anim = cfg.anim && playing && (int32_t)(now - g_lastKnob) > (int32_t)(cfg.animAfter * 60000u);
+      if (anim) {
+        if (!g_animShown) animSince = now;
+        animNow = true;
+        int k = cfg.sceneMin ? (now - animSince) / (cfg.sceneMin * 60000u) : 0;
+        view = FirstScene + (cfg.anim - 1 + k) % SceneCount;
+      }
+      static int shownView = -1;
+      static uint32_t viewSince = 0;
+      if (view != shownView) { shownView = view; viewSince = now; }
+      if (view >= FirstScene) drawSceneView(view - FirstScene, now);
+      else switch (view) {
         case 1: viewVu(g, now); break;
         case 2: viewLevel(g, now); break;
         case 3: viewSpectrum(g, now); break;
@@ -637,8 +653,10 @@ void Vfd::frame(uint32_t now) {
         case 6: drawBigClock(now); break;
         default: drawPlaying(now); break;
       }
+      if (now - viewSince < 700) dissolve((now - viewSince) / 700.0f, 0xC0FFEE + view);
     }
   }
+  g_animShown = animNow;
   drawToast(now);
 
   // No shifting of the whole picture against burn-in: it pushed the last column of text off the right edge.

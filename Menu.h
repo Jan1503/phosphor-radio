@@ -53,7 +53,7 @@ enum Scr : uint8_t {
 };
 enum Id : uint8_t {
   I_NONE, I_WALLON, I_VIS, I_WALLBRIGHT, I_VSLEEP, I_ALARMON, I_ALARMTIME, I_SHUFFLE, I_REPEAT, I_REMEMBER,
-  I_BASS, I_TREBLE, I_BALANCE, I_STEREO, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_IDLE, I_ENTRY,
+  I_BASS, I_TREBLE, I_BALANCE, I_STEREO, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
   I_RPLAY, I_RSAVE, I_RREMOVE, I_RTOP, I_RGENRE, I_TOVPX, I_SLEEP,
   I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_STANDBY, I_RESTART
 };
@@ -302,51 +302,54 @@ static void build(uint8_t s) {
       g_title = "Display";
       snprintf(v, sizeof v, "%d %%", (int)(100 - cfg.vfdBright * 94 / 15));
       add(K_VALUE, I_VFDB, "Brightness", v);
-      add(K_VALUE, I_VIEW, "View", ViewNames[cfg.view % Views]);
-      if (cfg.sceneMin) snprintf(v, sizeof v, "every %u min", cfg.sceneMin);
-      else snprintf(v, sizeof v, "off");
-      add(K_VALUE, I_SCENEMIN, "Scenes change", v);
-      add(K_VALUE, I_IDLE, "Idle", cfg.idleStars ? "Stars" : "Clock");
+      // The view stays as chosen; the animation (a Pioneer scene) takes over after some quiet minutes.
+      add(K_VALUE, I_VIEW, "View", ViewNames[cfg.view % FirstScene]);
+      add(K_VALUE, I_ANIM, "Anim.", cfg.anim ? ViewNames[FirstScene + (cfg.anim - 1) % SceneCount] : "off");
+      if (cfg.anim) {
+        snprintf(v, sizeof v, "%u min", cfg.animAfter);
+        add(K_VALUE, I_ANIMAFTER, "Anim. after", v);
+        if (cfg.sceneMin) snprintf(v, sizeof v, "%u min", cfg.sceneMin);
+        else snprintf(v, sizeof v, "off");
+        add(K_VALUE, I_SCENEMIN, "Anim. change", v);
+      }
+      add(K_VALUE, I_IDLE, "Idle", cfg.idleMode == 2 ? "Scenes" : cfg.idleMode == 1 ? "Stars" : "Clock");
       add(K_TOGGLE, I_NIGHT, "Darker at night", onOff(cfg.nightDim));
       break;
     case S_SETUP: {
       g_title = "Setup";
       add(K_ACTION, I_STANDBY, "Standby");
-      char t[NameLen];
-      snprintf(t, sizeof t, "IP %s", WiFi.localIP().toString().c_str());
-      add(K_TEXT, I_NONE, t);
-      snprintf(t, sizeof t, "Wi-Fi ch %d, %d dBm%s", WiFi.channel(), WiFi.RSSI(), cfg.onlyBG ? ", b/g" : "");
-      add(K_TEXT, I_NONE, t);
+      // Info as label and value, each short enough for a row next to the scroll bar (~19 signs).
+      char t[24];
+      add(K_TEXT, I_NONE, "IP", WiFi.localIP().toString().c_str());
+      snprintf(t, sizeof t, "%d dBm ch%d", WiFi.RSSI(), WiFi.channel());
+      add(K_TEXT, I_NONE, "Wi-Fi", t);
       float lostPct = audio.packets ? 100.0f * audio.lost() / (audio.packets + audio.lost()) : 0;
-      snprintf(t, sizeof t, "Lost %.2f %%, buffer %u ms", lostPct, audio.targetMs);
-      add(K_TEXT, I_NONE, t);
-      snprintf(t, sizeof t, "verpixeld %s", millis() - host.lastSeen < 5000 ? "seen" : "not seen");
-      add(K_TEXT, I_NONE, t);
+      snprintf(t, sizeof t, "%.2f %%", lostPct);
+      add(K_TEXT, I_NONE, "Lost", t);
+      snprintf(t, sizeof t, "%u ms", audio.targetMs);
+      add(K_TEXT, I_NONE, "Buffer", t);
+      add(K_TEXT, I_NONE, "verpixeld", millis() - host.lastSeen < 5000 ? "seen" : "not seen");
       if (airplay.available) {
-        snprintf(t, sizeof t, "AirPlay %s", airplay.active ? airplay.client : "ready");
-        add(K_TEXT, I_NONE, t);
+        add(K_TEXT, I_NONE, "AirPlay", airplay.active ? airplay.client : airplay.parked ? "paused" : "ready");
         if (airplay.packets) {
-          snprintf(t, sizeof t, "AirPlay lost %lu, again %lu", (unsigned long)airplay.lost, (unsigned long)airplay.resent);
-          add(K_TEXT, I_NONE, t);
+          snprintf(t, sizeof t, "%lu / %lu", (unsigned long)airplay.lost, (unsigned long)airplay.resent);
+          add(K_TEXT, I_NONE, "Lost / again", t);
         }
       }
       if (radio.source == SRC_RADIO) {
-        snprintf(t, sizeof t, "Radio %s %lu kbit/s, %lu Hz", radio.codec, (unsigned long)radio.bitrate,
-                 (unsigned long)audio.rate);
-        add(K_TEXT, I_NONE, t);
+        snprintf(t, sizeof t, "%s %lu kbit/s", radio.codec, (unsigned long)radio.bitrate);
+        add(K_TEXT, I_NONE, "Radio", t);
         if (radio.error[0]) add(K_TEXT, I_NONE, radio.error);
       }
-      snprintf(t, sizeof t, "%s", g_hostname);
-      add(K_TEXT, I_NONE, t);
-      snprintf(t, sizeof t, "Firmware %s (%s)", FW_VERSION, g_fwState);
-      add(K_TEXT, I_NONE, t);
-      snprintf(t, sizeof t, "%s, PSRAM %u KB", BOARD_NAME, (unsigned)(ESP.getPsramSize() / 1024));
-      add(K_TEXT, I_NONE, t);
-      snprintf(t, sizeof t, "Last start: %s", resetReason());
-      add(K_TEXT, I_NONE, t);
-      snprintf(t, sizeof t, "Memory free %u KB, min %u KB", (unsigned)(ESP.getFreeHeap() / 1024),
-               (unsigned)(ESP.getMinFreeHeap() / 1024));
-      add(K_TEXT, I_NONE, t);
+      add(K_TEXT, I_NONE, g_hostname);
+      add(K_TEXT, I_NONE, "Firmware", FW_VERSION);
+      add(K_TEXT, I_NONE, "Update", g_fwState);
+      add(K_TEXT, I_NONE, BOARD_NAME);
+      snprintf(t, sizeof t, "%u KB", (unsigned)(ESP.getPsramSize() / 1024));
+      add(K_TEXT, I_NONE, "PSRAM", t);
+      add(K_TEXT, I_NONE, "Last start", resetReason());
+      snprintf(t, sizeof t, "%u / %u KB", (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMinFreeHeap() / 1024));
+      add(K_TEXT, I_NONE, "Free / min", t);
       add(K_ACTION, I_RESTART, "Restart");
       break;
     }
@@ -414,8 +417,17 @@ static void adjust(uint8_t id, int d) {
     case I_TREBLE: cfg.treble = constrain(cfg.treble + d, -6, 6); audio.eqDirty = true; saveSoon(); break;
     case I_BALANCE: cfg.balance = constrain(cfg.balance + d, -10, 10); audio.eqDirty = true; saveSoon(); break;
     case I_VFDB: cfg.vfdBright = constrain((int)cfg.vfdBright - d, 0, 15); saveSoon(); break;
-    case I_VIEW: cfg.view = (uint8_t)((cfg.view + Views + (d > 0 ? 1 : -1)) % Views); saveSoon(); break;
-    case I_IDLE: cfg.idleStars = !cfg.idleStars; saveSoon(); break;
+    case I_VIEW: cfg.view = (uint8_t)((cfg.view % FirstScene + FirstScene + (d > 0 ? 1 : -1)) % FirstScene); saveSoon(); break;
+    case I_ANIM: cfg.anim = (uint8_t)((cfg.anim + SceneCount + 1 + (d > 0 ? 1 : -1)) % (SceneCount + 1)); saveSoon(); break;
+    case I_ANIMAFTER: {
+      static const uint8_t Steps[] = {1, 2, 5, 10, 15, 30};
+      int i = 0;
+      while (i < 6 && Steps[i] != cfg.animAfter) i++;
+      cfg.animAfter = Steps[i >= 6 ? 1 : ((i + (d > 0 ? 1 : -1)) % 6 + 6) % 6];
+      saveSoon();
+      break;
+    }
+    case I_IDLE: cfg.idleMode = (cfg.idleMode + (d > 0 ? 1 : 2)) % 3; saveSoon(); break;
     case I_SCENEMIN: {
       static const uint8_t Steps[] = {0, 1, 5, 15, 30};
       int i = 0;
@@ -644,6 +656,18 @@ static void uiEvent(Ev e, int d) {
   if (!menu.lock) menu.lock = xSemaphoreCreateMutex();
   xSemaphoreTake(menu.lock, portMAX_DELAY);
   uint32_t now = millis();
+  // Any use of the knob ends an animation; a click (or double click) does only that: it does not also
+  // pause or skip. Turning still sets the volume, holding still opens the menu.
+  bool leftAnim = g_animShown && !menu.open && !g_standby && !alarmClock.ringing;
+  g_lastKnob = now;
+  if (leftAnim) {
+    g_animShown = false;
+    if (e == Ev::Click || e == Ev::Double) {
+      xSemaphoreGive(menu.lock);
+      if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
+      return;
+    }
+  }
   if (alarmClock.ringing) {
     alarmClock.onEvent(e, d);
   } else if (g_standby) {
@@ -669,15 +693,24 @@ static void uiEvent(Ev e, int d) {
       }
       case Ev::Click:
         if (isAir) {
-          airplay.remote("playpause");
-          toast(airplay.paused ? "Play" : "Pause");
+          if (!airplay.active && !airplay.parked) toast("AirPlay ended");
+          else if (!airplay.canRemote()) toast("Phone has no remote");
+          else {
+            bool play = airplay.paused || !airplay.active;
+            airplay.remote("playpause");
+            toast(play ? "Play" : "Pause");
+          }
         } else if (isRadio) {
           if (radio.playing) { radio.stop(); toast("Stop"); }
           else if (radio.url[0]) { radio.play(radio.station, radio.url); toast(radio.station); }
           else if (radio.favCount) { radio.playFav(0); toast(radio.favs[0].name); }
         } else {
-          net.sendKey(1);
-          toast(host.state == Playing ? "Pause" : "Play");
+          if (!net.ctlPort || millis() - host.lastSeen > 5000) toast("verpixeld not found");
+          else {
+            net.sendKey(1);
+            toast(host.state == Playing ? "Pause" : "Play");
+            net.keyCheck(host.state);   // a word if verpixeld does nothing with it
+          }
         }
         break;
       case Ev::Double: setOwnMute(!cfg.muted); break;
@@ -704,13 +737,15 @@ static void uiEvent(Ev e, int d) {
 /** From loop(): closes the menu after 15 s without input (40 s in the search); searches a moment after
     the last letter. */
 static void menuLoop() {
-  uint32_t now = millis();
   if (!menu.open) return;
   if (!menu.lock) menu.lock = xSemaphoreCreateMutex();
   xSemaphoreTake(menu.lock, portMAX_DELAY);
-  if (menu.screen == S_RSEARCH && menu.queryAt && now - menu.queryAt > 1200 && !radio.browsing) searchNow();
-  uint32_t limit = menu.screen == S_RSEARCH || menu.screen == S_RFOUND ? 40000 : 15000;
-  if (now - menu.lastInput > limit) {
+  // The time after the lock, and signed: taken before it, a turn while waiting made lastInput newer than
+  // "now", the unsigned difference huge, and the menu closed at once (04.12.).
+  uint32_t now = millis();
+  if (menu.screen == S_RSEARCH && menu.queryAt && (int32_t)(now - menu.queryAt) > 1200 && !radio.browsing) searchNow();
+  int32_t limit = menu.screen == S_RSEARCH || menu.screen == S_RFOUND ? 40000 : 15000;
+  if ((int32_t)(now - menu.lastInput) > limit) {
     if (menu.editing) commit(g_items[menu.sel].id);
     closeMenu();
   }
@@ -971,8 +1006,12 @@ static void drawList(U8G2 &g, uint32_t now) {
     // A sub menu's ">" is drawn on its own at the right end, never clipped with a long value.
     bool arrow = it.kind == K_SUB;
     int valueRight = right - (arrow || (sel && menu.editing) ? 8 : 0);   // room for ">" (also while editing)
-    // A long value (a station name) gets at most half the row.
-    int vw = value[0] ? min<int>(g.getUTF8Width(value), 60) : 0;
+    // The value in full when it fits next to the whole label; else (a station name) about half the row.
+    int vw = 0;
+    if (value[0]) {
+      int full = g.getUTF8Width(value), lwAll = g.getUTF8Width(it.label);
+      vw = min<int>(full, max<int>(60, valueRight - 13 - lwAll));
+    }
     int labelRight = valueRight - (vw ? vw + (sel && menu.editing ? 13 : 6) : 0) - (mark ? 7 : 0);
 
     if (sel && !(menu.editing)) { g.drawBox(0, y, right + 1, 13); g.setDrawColor(0); }

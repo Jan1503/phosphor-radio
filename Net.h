@@ -54,7 +54,9 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre
 <label>Brightness (0 = brightest) <input type="number" id="vfdb" min="0" max="15" style="width:70px"></label>
 <label>Clock kHz (500 with loose wires, 2000 soldered) <input type="number" id="vfdk" min="100" max="5000" style="width:90px"></label>
 <label>View <select id="view"></select></label>
-<label>Scenes change by themselves <select id="scmin"><option value="0">no</option><option value="1">every minute</option><option value="5">every 5 min</option><option value="15">every 15 min</option><option value="30">every 30 min</option></select></label>
+<label>Animation <select id="anim"></select></label>
+<label>Animation after <select id="animaft"><option value="1">1 min</option><option value="2">2 min</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option><option value="30">30 min</option></select></label>
+<label>Animations change <select id="scmin"><option value="0">no</option><option value="1">every minute</option><option value="5">every 5 min</option><option value="15">every 15 min</option><option value="30">every 30 min</option></select></label>
 <label>Darker at night (22-7 h) <input type="checkbox" id="night"></label></fieldset>
 <fieldset><legend>Rotary encoder</legend>
 <label>Steps per detent <select id="encs"><option>1</option><option>2</option><option>4</option></select></label>
@@ -76,12 +78,12 @@ function show(s){$('h').textContent=s.host;$('st').textContent=
 $('vv').textContent=s.vol;if(first||document.activeElement!==$('vol'))$('vol').value=s.vol;
 if(first){$('mute').checked=!!s.mute;$('cush').value=s.cush;$('vfd').checked=!!s.vfd;$('vfdb').value=s.vfdb;
 $('vfdk').value=s.vfdk;$('encs').value=s.encs;$('encr').checked=!!s.encr;$('name').value=s.name;$('stereo').checked=!!s.stereo;$('bg').checked=!!s.bg;$('dupms').value=s.dupms;
-$('view').innerHTML=(s.views||[]).map((n,i)=>`<option value="${i}">${n}</option>`).join('');$('view').value=s.view;$('scmin').value=s.scmin;$('night').checked=!!s.night;
+const vs=s.views||[];$('view').innerHTML=vs.slice(0,7).map((n,i)=>`<option value="${i}">${n}</option>`).join('');$('view').value=s.view;$('anim').innerHTML='<option value="0">off</option>'+vs.slice(7).map((n,i)=>`<option value="${i+1}">${n}</option>`).join('');$('anim').value=s.anim;$('animaft').value=s.animaft;$('scmin').value=s.scmin;$('night').checked=!!s.night;
 if(!$('ssid').options.length){const o=document.createElement('option');o.textContent=s.ssid||'';$('ssid').appendChild(o)}first=false}}
 function poll(){if(!busy)fetch('/status').then(r=>r.json()).then(show).catch(()=>{})}
 function set(k,v){fetch('/set?'+k+'='+encodeURIComponent(v),{method:'POST'}).then(r=>r.json()).then(show)}
 $('vol').oninput=e=>set('vol',e.target.value);$('mute').onchange=e=>set('mute',e.target.checked?1:0);
-for(const k of['cush','vfdb','vfdk','encs','name','dupms','scmin'])$(k).onchange=e=>set(k,e.target.value);
+for(const k of['cush','vfdb','vfdk','encs','name','dupms','scmin','anim','animaft'])$(k).onchange=e=>set(k,e.target.value);
 $('view').onchange=e=>fetch('/view?n='+e.target.value,{method:'POST'});
 for(const k of['vfd','encr','stereo','bg','night'])$(k).onchange=e=>set(k,e.target.checked?1:0);
 function scan(){$('msg').textContent='scanning...';fetch('/scan').then(r=>r.json()).then(l=>{$('ssid').innerHTML='';
@@ -304,6 +306,11 @@ struct Net {
   /** A panel button to verpixeld, three times with one sequence, as the other boards do. */
   portMUX_TYPE keyMux = portMUX_INITIALIZER_UNLOCKED;   // keys come from the input task, go out from loop()
 
+  // After play/pause: verpixeld's state should change within 3 s; if not, say so on the glass.
+  volatile uint32_t keyCheckAt = 0;
+  volatile uint8_t keyCheckState = 0;
+  void keyCheck(uint8_t state) { keyCheckState = state; keyCheckAt = millis() + 3000; }
+
   void sendKey(uint8_t key, uint16_t arg = 0, uint8_t gen = 0) {
     if (!ctlPort) { Serial.println("[net] key: verpixeld not seen yet"); return; }
     portENTER_CRITICAL(&keyMux);
@@ -445,7 +452,7 @@ struct Net {
     esp_wifi_get_protocol(WIFI_IF_STA, &proto);
     j += ",\"phy\":\"" + String((proto & WIFI_PROTOCOL_11N) ? "b/g/n" : "b/g") + "\"";
     j += ",\"source\":\"" + String(radio.source == SRC_RADIO ? "radio" : radio.source == SRC_AIRPLAY ? "airplay" : "verpixeld") + "\"";
-    j += ",\"airplay\":{\"on\":" + String(airplay.available ? 1 : 0) + ",\"active\":" + String(airplay.active ? 1 : 0);
+    j += ",\"airplay\":{\"on\":" + String(airplay.available ? 1 : 0) + ",\"active\":" + String(airplay.active ? 1 : 0) + ",\"parked\":" + String(airplay.parked ? 1 : 0);
     j += ",\"streaming\":" + String(airplay.streaming ? 1 : 0) + ",\"client\":\""; jsonEscape(j, airplay.client);
     j += "\",\"title\":\""; jsonEscape(j, airplay.title);
     j += "\",\"artist\":\""; jsonEscape(j, airplay.artist);
@@ -455,7 +462,7 @@ struct Net {
     j += ",\"radio\":\""; jsonEscape(j, radio.station);
     j += "\",\"radioTitle\":\""; jsonEscape(j, radio.streamTitle);
     j += "\",\"rate\":" + String(audio.rate) + ",\"pushed\":" + String(audio.pushed);
-    j += ",\"view\":" + String(cfg.view) + ",\"scmin\":" + String(cfg.sceneMin) + ",\"night\":" + String(cfg.nightDim ? 1 : 0);
+    j += ",\"view\":" + String(cfg.view) + ",\"scmin\":" + String(cfg.sceneMin) + ",\"anim\":" + String(cfg.anim) + ",\"animaft\":" + String(cfg.animAfter) + ",\"night\":" + String(cfg.nightDim ? 1 : 0);
     j += ",\"standby\":" + String(g_standby ? 1 : 0) + ",\"views\":[";
     for (int i = 0; i < Views; i++) { if (i) j += ','; j += '"'; j += ViewNames[i]; j += '"'; }
     j += "]}";
@@ -469,6 +476,9 @@ struct Net {
       web->sendHeader("Access-Control-Allow-Origin", "*");
       web->send(200, "application/json", statusJson());
     });
+#if HAS_RADIO
+    web->on("/airplaylog", HTTP_GET, [this]() { web->send(200, "text/plain", airplay.logText()); });
+#endif
     // The picture on the glass right now, as a PBM (P4, 128x64), for screenshots and to check a layout.
     web->on("/screen", HTTP_GET, [this]() {
       static const char hdr[] = "P4\n128 64\n";
@@ -489,7 +499,12 @@ struct Net {
     });
     // Switch the view without the encoder (also from a browser): /view?n=0..12
     web->on("/view", HTTP_ANY, [this]() {
-      if (web->hasArg("n")) { cfg.view = (uint8_t)constrain(web->arg("n").toInt(), 0, Views - 1); saveSoon(); }
+      if (web->hasArg("n")) {
+        int n = constrain(web->arg("n").toInt(), 0, Views - 1);
+        if (n >= FirstScene) cfg.anim = n - FirstScene + 1;   // a scene: it becomes the animation
+        else cfg.view = n;
+        saveSoon();
+      }
       web->send(200, "text/plain", String("view ") + cfg.view + ": " + ViewNames[cfg.view % Views]);
     });
     // The knob from a browser or a script (tests, a remote): /ui?e=turn|click|double|hold|long|pressturn&d=n
@@ -593,6 +608,8 @@ struct Net {
       if (web->hasArg("stereo")) { cfg.stereo = web->arg("stereo").toInt() != 0; save = true; }
       if (web->hasArg("bg")) { cfg.onlyBG = web->arg("bg").toInt() != 0; save = true; }
       if (web->hasArg("scmin")) { cfg.sceneMin = constrain(web->arg("scmin").toInt(), 0, 60); save = true; }
+      if (web->hasArg("anim")) { cfg.anim = constrain(web->arg("anim").toInt(), 0, SceneCount); save = true; }
+      if (web->hasArg("animaft")) { cfg.animAfter = constrain(web->arg("animaft").toInt(), 1, 60); save = true; }
       if (web->hasArg("night")) { cfg.nightDim = web->arg("night").toInt() != 0; save = true; }
       if (web->hasArg("dupms")) { int v = web->arg("dupms").toInt(); cfg.dupMs = v <= 0 ? 0 : constrain(v, 8, 225); save = true; }
       if (web->hasArg("tone")) { String t = web->arg("tone"); audio.tone(t == "l" ? 1 : t == "r" ? 2 : 3); }
@@ -651,6 +668,10 @@ struct Net {
 
   void loop() {
     if (web) web->handleClient();
+    if (keyCheckAt && (int32_t)(millis() - keyCheckAt) >= 0) {
+      keyCheckAt = 0;
+      if (host.state == keyCheckState) toast("verpixeld did not answer");
+    }
     if (g_apMode) dns.processNextRequest();
     uint32_t now = millis();
 
