@@ -34,7 +34,7 @@
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 
-#define FW_VERSION "spk-0.7.2"
+#define FW_VERSION "spk-0.8.0"
 
 #include "Board.h"
 
@@ -61,6 +61,8 @@ struct Settings {
   uint8_t anim = 0;           // the animation (Pioneer scene) the view gives way to: 0 none, 1.. the scenes
   uint8_t animAfter = 2;      // ... after this many minutes without the knob, while something plays
   bool nightDim = true;       // 22:00 to 7:00 the display is darker
+  String wxPlace;             // the town for the weather on the idle clocks ("" = none)
+  float wxLat = 0, wxLon = 0; // its coordinates, found once by geocoding
 };
 static Settings cfg;
 static Preferences prefs;
@@ -70,6 +72,9 @@ static void loadSettings() {
   cfg.ssid = prefs.getString("ssid", "");
   cfg.pass = prefs.getString("pass", "");
   cfg.name = prefs.getString("name", "");
+  cfg.wxPlace = prefs.getString("wxplace", "");
+  cfg.wxLat = prefs.getFloat("wxlat", 0);
+  cfg.wxLon = prefs.getFloat("wxlon", 0);
   cfg.volume = prefs.getUChar("vol", 40);
   cfg.muted = prefs.getBool("mute", false);
   cfg.vfd = prefs.getBool("vfd", true);
@@ -99,6 +104,9 @@ static void saveSettings() {
   prefs.putString("ssid", cfg.ssid);
   prefs.putString("pass", cfg.pass);
   prefs.putString("name", cfg.name);
+  prefs.putString("wxplace", cfg.wxPlace);
+  prefs.putFloat("wxlat", cfg.wxLat);
+  prefs.putFloat("wxlon", cfg.wxLon);
   prefs.putUChar("vol", cfg.volume);
   prefs.putBool("mute", cfg.muted);
   prefs.putBool("vfd", cfg.vfd);
@@ -253,7 +261,10 @@ enum class Ev : uint8_t { Turn, Click, Double, Hold, PressTurn, LongHold };
 static void uiEvent(Ev e, int d);
 
 #include "Player.h"
+#include "History.h"
 #include "Radio.h"
+#include "Pictures.h"
+#include "Weather.h"
 #include "AirPlay.h"
 #include "Alarm.h"
 #include "Vfd.h"
@@ -407,7 +418,10 @@ void setup() {
     forceSetup = millis() - t0 >= 3000;
   }
   net.begin(forceSetup);
+  songs.begin();     // before the radio: its first title comes at once
   radio.begin();
+  if (radio.available) pictures.begin();
+  weather.begin();
   airplay.begin();
   radio.resume();       // the station that played when the board went off
   alarmClock.load();

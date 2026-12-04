@@ -57,7 +57,10 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre
 <label>Animation <select id="anim"></select></label>
 <label>Animation after <select id="animaft"><option value="1">1 min</option><option value="2">2 min</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option><option value="30">30 min</option></select></label>
 <label>Animations change <select id="scmin"><option value="0">no</option><option value="1">every minute</option><option value="5">every 5 min</option><option value="15">every 15 min</option><option value="30">every 30 min</option></select></label>
-<label>Darker at night (22-7 h) <input type="checkbox" id="night"></label></fieldset>
+<label>Darker at night (22-7 h) <input type="checkbox" id="night"></label>
+<label>Weather for (town, empty = none) <input id="wxplace" placeholder="e.g. Hamburg"></label>
+<div id="wx" class="k"></div></fieldset>
+<fieldset><legend>Songs played</legend><div id="songs" class="k">...</div></fieldset>
 <fieldset><legend>Rotary encoder</legend>
 <label>Steps per detent <select id="encs"><option>1</option><option>2</option><option>4</option></select></label>
 <label>Reverse <input type="checkbox" id="encr"></label></fieldset>
@@ -74,16 +77,17 @@ function show(s){$('h').textContent=s.host;$('st').textContent=
 `Wi-Fi drops ${s.drops} (last reason ${s.dropReason}, ${s.dropAgo} s ago)  AP changes ${s.apChanges}  heap ${s.heap} (min ${s.heapMin})\n`+
 `${(s.wifiLog||[]).join('  |  ')}\n${s.live?'playing':'idle'}  fill ${s.fillMs} ms  target ${s.lat} ms\n`+
 `underruns ${s.underrun}  overruns ${s.overrun}  lost ${s.lost}  packets ${s.packets}\n`+
-`gaps ${s.holes}  filled by copies ${s.filled}  copies ${s.dups}  late ${s.late}\n${s.title||''}`;
+`gaps ${s.holes}  filled by copies ${s.filled}  copies ${s.dups}  late ${s.late}\n${s.title||''}`+(s.pics?`\npictures: ${s.pics}`:'');
+if(s.wx)$('wx').textContent=s.wx.err?s.wx.err:s.wx.valid?`${s.wx.found}: ${s.wx.temp} °C, code ${s.wx.code}`:(s.wx.place?'asking ...':'');
 $('vv').textContent=s.vol;if(first||document.activeElement!==$('vol'))$('vol').value=s.vol;
 if(first){$('mute').checked=!!s.mute;$('cush').value=s.cush;$('vfd').checked=!!s.vfd;$('vfdb').value=s.vfdb;
 $('vfdk').value=s.vfdk;$('encs').value=s.encs;$('encr').checked=!!s.encr;$('name').value=s.name;$('stereo').checked=!!s.stereo;$('bg').checked=!!s.bg;$('dupms').value=s.dupms;
-const vs=s.views||[];$('view').innerHTML=vs.slice(0,7).map((n,i)=>`<option value="${i}">${n}</option>`).join('');$('view').value=s.view;$('anim').innerHTML='<option value="0">off</option>'+vs.slice(7).map((n,i)=>`<option value="${i+1}">${n}</option>`).join('');$('anim').value=s.anim;$('animaft').value=s.animaft;$('scmin').value=s.scmin;$('night').checked=!!s.night;
+const vs=s.views||[];$('view').innerHTML=vs.slice(0,7).map((n,i)=>`<option value="${i}">${n}</option>`).join('');$('view').value=s.view;$('anim').innerHTML='<option value="0">off</option>'+vs.slice(7).map((n,i)=>`<option value="${i+1}">${n}</option>`).join('');$('anim').value=s.anim;$('animaft').value=s.animaft;$('scmin').value=s.scmin;$('night').checked=!!s.night;$('wxplace').value=s.wx?s.wx.place:'';
 if(!$('ssid').options.length){const o=document.createElement('option');o.textContent=s.ssid||'';$('ssid').appendChild(o)}first=false}}
 function poll(){if(!busy)fetch('/status').then(r=>r.json()).then(show).catch(()=>{})}
 function set(k,v){fetch('/set?'+k+'='+encodeURIComponent(v),{method:'POST'}).then(r=>r.json()).then(show)}
 $('vol').oninput=e=>set('vol',e.target.value);$('mute').onchange=e=>set('mute',e.target.checked?1:0);
-for(const k of['cush','vfdb','vfdk','encs','name','dupms','scmin','anim','animaft'])$(k).onchange=e=>set(k,e.target.value);
+for(const k of['cush','vfdb','vfdk','encs','name','dupms','scmin','anim','animaft','wxplace'])$(k).onchange=e=>set(k,e.target.value);
 $('view').onchange=e=>fetch('/view?n='+e.target.value,{method:'POST'});
 for(const k of['vfd','encr','stereo','bg','night'])$(k).onchange=e=>set(k,e.target.checked?1:0);
 function scan(){$('msg').textContent='scanning...';fetch('/scan').then(r=>r.json()).then(l=>{$('ssid').innerHTML='';
@@ -123,6 +127,9 @@ function asave(i){const t=$('at'+i).value.split(':');aEdit=false;
 ac({i:i,on:$('aon'+i).checked?1:0,min:(+t[0])*60+(+t[1]),days:$('ad'+i).value,station:$('as'+i).value,vol:$('av'+i).value})}
 function apoll(){if(!busy)fetch('/alarm').then(r=>r.json()).then(ashow).catch(()=>{})}
 function ac(o){fetch('/alarm',{method:'POST',body:new URLSearchParams(o)}).then(r=>r.json()).then(ashow)}
+function hpoll(){if(!busy)fetch('/history').then(r=>r.json()).then(l=>{$('songs').innerHTML=l.length?l.map(x=>
+`<div>${esc(x.time)} <span style="color:#ddd">${esc(x.title)}</span> <span class="k">${esc(x.from)}</span></div>`).join(''):'nothing yet'}).catch(()=>{})}
+hpoll();setInterval(hpoll,10000);
 apoll();setInterval(apoll,3000);
 rpoll();setInterval(rpoll,2000);
 poll();setInterval(poll,1000);
@@ -463,6 +470,13 @@ struct Net {
     j += "\",\"radioTitle\":\""; jsonEscape(j, radio.streamTitle);
     j += "\",\"rate\":" + String(audio.rate) + ",\"pushed\":" + String(audio.pushed);
     j += ",\"view\":" + String(cfg.view) + ",\"scmin\":" + String(cfg.sceneMin) + ",\"anim\":" + String(cfg.anim) + ",\"animaft\":" + String(cfg.animAfter) + ",\"night\":" + String(cfg.nightDim ? 1 : 0);
+    j += ",\"wx\":{\"place\":\""; jsonEscape(j, cfg.wxPlace.c_str());
+    j += "\",\"found\":\""; jsonEscape(j, weather.placeShown);
+    j += "\",\"err\":\""; jsonEscape(j, weather.err);
+    j += "\",\"valid\":" + String(weather.valid ? 1 : 0) + ",\"temp\":" + String((float)weather.temp, 1);
+    j += ",\"code\":" + String((int)weather.code) + "}";
+    j += ",\"pics\":\""; jsonEscape(j, pictures.lastLog);
+    j += "\"";
     j += ",\"standby\":" + String(g_standby ? 1 : 0) + ",\"views\":[";
     for (int i = 0; i < Views; i++) { if (i) j += ','; j += '"'; j += ViewNames[i]; j += '"'; }
     j += "]}";
@@ -472,6 +486,31 @@ struct Net {
   void startWeb(uint16_t port) {
     web = new WebServer(port);
     web->on("/", HTTP_GET, [this]() { web->send_P(200, "text/html", PageHtml); });
+    // A station's logo as the display gets it (PBM, 32x32; the bits are the display's own rows), to check
+    // the decoder without tuning in: /pic?url=...&name=... (asks radio-browser on the first call: call
+    // again a few seconds later), /pic?cover=1 for the AirPlay cover.
+    web->on("/pic", HTTP_GET, [this]() {
+      uint8_t img[11 + PicBytes] = "P4\n32 32\n";
+      bool ok = web->hasArg("cover") ? pictures.getCover(img + 9)
+                                     : pictures.getLogo(web->arg("url").c_str(), web->arg("name").c_str(), img + 9);
+      if (!ok) { web->send(202, "text/plain", String("not yet: ") + pictures.lastLog); return; }
+      web->send_P(200, "image/x-portable-bitmap", (const char *)img, 9 + PicBytes);
+    });
+    // The songs played lately (radio titles, AirPlay), the newest first.
+    web->on("/history", HTTP_GET, [this]() {
+      String j = "[";
+      SongEntry e;
+      for (int i = 0; songs.get(i, e); i++) {
+        if (i) j += ',';
+        j += "{\"time\":\""; jsonEscape(j, e.time);
+        j += "\",\"title\":\""; jsonEscape(j, e.title);
+        j += "\",\"from\":\""; jsonEscape(j, e.from);
+        j += "\"}";
+      }
+      j += "]";
+      web->sendHeader("Access-Control-Allow-Origin", "*");
+      web->send(200, "application/json", j);
+    });
     web->on("/status", HTTP_GET, [this]() {
       web->sendHeader("Access-Control-Allow-Origin", "*");
       web->send(200, "application/json", statusJson());
@@ -611,6 +650,11 @@ struct Net {
       if (web->hasArg("anim")) { cfg.anim = constrain(web->arg("anim").toInt(), 0, SceneCount); save = true; }
       if (web->hasArg("animaft")) { cfg.animAfter = constrain(web->arg("animaft").toInt(), 1, 60); save = true; }
       if (web->hasArg("night")) { cfg.nightDim = web->arg("night").toInt() != 0; save = true; }
+      if (web->hasArg("wxplace")) {
+        String p = web->arg("wxplace");
+        p.trim();
+        if (p != cfg.wxPlace) { cfg.wxPlace = p; cfg.wxLat = cfg.wxLon = 0; weather.changed(); save = true; }
+      }
       if (web->hasArg("dupms")) { int v = web->arg("dupms").toInt(); cfg.dupMs = v <= 0 ? 0 : constrain(v, 8, 225); save = true; }
       if (web->hasArg("tone")) { String t = web->arg("tone"); audio.tone(t == "l" ? 1 : t == "r" ? 2 : 3); }
       if (save) saveSettings();

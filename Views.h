@@ -276,6 +276,7 @@ static void viewGonio(U8G2 &g, uint32_t now) {
 // A slow flight through stars with a small clock that drifts along: everything moves, nothing burns in.
 struct Star { float x, y, z; };
 
+static int g_starsClock[3];   // x, baseline, width of the drifting clock in the last frame
 static void viewStars(U8G2 &g, uint32_t now, const char *clock) {
   static Star st[56];
   static bool init = false;
@@ -305,4 +306,5 @@ static void viewStars(U8G2 &g, uint32_t now, const char *clock) {
   g.drawBox(cx - 3, cy - 14, w + 6, 17);
   g.setDrawColor(1);
   g.drawStr(cx, cy, clock);
+  g_starsClock[0] = cx; g_starsClock[1] = cy; g_starsClock[2] = w;   // the weather goes under it (Vfd.h)
 }

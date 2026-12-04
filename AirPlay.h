@@ -127,6 +127,8 @@ struct AirPlay {
   static const int RBufSize = 16384;
   int rlen = 0;
   int discard = 0;                               // body bytes still to skip (too big to keep)
+  uint8_t *imgBuf = nullptr;                     // artwork bigger than rbuf, gathered in PSRAM
+  int imgLen = 0, imgHave = 0;
 #endif
 
   void begin() {
@@ -166,7 +168,7 @@ struct AirPlay {
     static mdns_txt_item_t txt[] = {
         {"txtvers", "1"}, {"ch", "2"},        {"cn", "0,1"},   {"et", "0,1"},  {"ek", "1"},
         {"sv", "false"},  {"da", "true"},     {"sr", "44100"}, {"ss", "16"},   {"pw", "false"},
-        {"vn", "65537"},  {"tp", "UDP"},      {"md", "0,2"},   {"vs", "105.1"}, {"sm", "false"},
+        {"vn", "65537"},  {"tp", "UDP"},      {"md", "0,1,2"},   {"vs", "105.1"}, {"sm", "false"},
         {"sf", "0x4"},    {"am", "verpixeld"}};
     esp_err_t e = mdns_service_add(inst, "_raop", "_tcp", ApPortRtsp, txt, sizeof txt / sizeof txt[0]);
     announced = e == ESP_OK;
@@ -278,6 +280,7 @@ struct AirPlay {
       }
       parked = false;
       log("%s plays", client[0] ? client : "a sender");
+      if (!parked) pictures.clearCover();
       // Look up the phone's remote now, so the knob works at the first click.
       if (dacpId[0] && !dacpPort) { dacpCmd[0] = 0; dacpPending = true; }
     }
@@ -307,6 +310,7 @@ struct AirPlay {
     progAt = 0;
     dacpPort = 0;
     parked = false;
+    pictures.clearCover();
     log("ended");
     if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
   }
@@ -548,6 +552,12 @@ struct AirPlay {
       header(hdrs, "Content-Type", v, sizeof v);
       if (!strncmp(v, "text/parameters", 15)) params(body, blen);
       else if (!strncmp(v, "application/x-dmap-tagged", 25)) dmap((const uint8_t *)body, blen);
+      else if (!strncmp(v, "image/", 6)) {
+        // Artwork small enough for rbuf; "image/none" (or nothing) = this song has none.
+        uint8_t *copy = blen > 0 ? (uint8_t *)heap_caps_malloc(blen, MALLOC_CAP_SPIRAM) : nullptr;
+        if (copy) { memcpy(copy, body, blen); pictures.setCover(copy, blen); }
+        else pictures.clearCover();
+      }
       reply(cseq, 200, extra);
     } else if (!strcmp(method, "GET_PARAMETER")) {
       char b[48];
@@ -599,10 +609,17 @@ struct AirPlay {
       else if (tag == 'asal') copy(album, sizeof album);
       i += 8 + len;
     }
+    if (title[0]) {
+      char s[200];
+      if (artist[0]) snprintf(s, sizeof s, "%s - %s", artist, title);
+      else snprintf(s, sizeof s, "%s", title);
+      songs.add(s, "AirPlay");
+    }
     if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
   }
 
   void closeClient() {
+    if (imgBuf) { free(imgBuf); imgBuf = nullptr; }
     if (csock >= 0) close(csock);
     csock = -1;
     rlen = 0;
@@ -616,6 +633,16 @@ struct AirPlay {
       closeClient();
       endStream();
       return;
+    }
+    if (imgBuf) {
+      // The rest of an artwork: into its own buffer; whole, to the picture worker (it frees it).
+      int d = min(imgLen - imgHave, k);
+      memcpy(imgBuf + imgHave, rbuf, d);
+      imgHave += d;
+      memmove(rbuf, rbuf + d, k - d);
+      k -= d;
+      if (imgHave >= imgLen) { pictures.setCover(imgBuf, imgLen); imgBuf = nullptr; }
+      if (!k) return;
     }
     if (discard) {
       int d = min(discard, k);
@@ -637,11 +664,21 @@ struct AirPlay {
       end[2] = 0;                                 // the header block ends with one \r\n
       int blen = header(rbuf, "Content-Length", cl, sizeof cl) ? atoi(cl) : 0;
       if (hlen + blen > RBufSize - 1) {
-        // Too big to keep (artwork): answer, skip the body.
-        char cseq[16] = "0";
+        // Too big for rbuf (artwork): answer; a picture goes to its own buffer, anything else is skipped.
+        char cseq[16] = "0", ct[40] = "";
         header(rbuf, "CSeq", cseq, sizeof cseq);
+        header(rbuf, "Content-Type", ct, sizeof ct);
+        snprintf(curReq, sizeof curReq, "SET_PARAMETER %s (%d bytes)", ct, blen);
         reply(cseq, 200, "");
-        discard = hlen + blen - rlen;
+        int have = rlen - hlen;
+        if (!strncmp(ct, "image/", 6) && blen <= 2 * 1024 * 1024 &&
+            (imgBuf = (uint8_t *)heap_caps_malloc(blen, MALLOC_CAP_SPIRAM))) {
+          memcpy(imgBuf, rbuf + hlen, have);
+          imgHave = have;
+          imgLen = blen;
+        } else {
+          discard = blen - have;
+        }
         rlen = 0;
         return;
       }

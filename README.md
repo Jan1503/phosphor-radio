@@ -85,7 +85,7 @@ in place: click, turn, click again. The menu closes after 15 s (search: 40 s).
 
 | Menu | What is in it |
 |---|---|
-| Radio (N16R8) | play/stop, Stations (favorites), Recent (the last 10), Search (letter wheel), Top Germany, Genres, save/remove the station, sleep timer |
+| Radio (N16R8) | play/stop, Stations (favorites), Recent (the last 10), Search (letter wheel), Top Germany, Genres, Songs (the last 40 titles with the time, radio and AirPlay), save/remove the station, sleep timer |
 | verpixeld | verpixeld's favorites and radio lists, wall (layouts, on/off, visualizer, brightness), its sleep timer and alarm, playback (shuffle, repeat, remember song) |
 | Alarm | the board's two alarms: on/off, time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (last station, a favorite, a beep), volume, "Try it now" |
 | Sound | bass and treble (shelves at 150 Hz and 6 kHz, ±6 dB), balance, stereo/mono, test tone left/right |
@@ -117,6 +117,18 @@ pushed the last column of text off the right edge. The spectrum sits on the worn
 At the start the letters glow up dot by dot with a short flicker, as a tube that warms up. A new radio
 station shows an FM dial for 1.8 s, its needle gliding to the station's place. From 22:00 to 7:00 the
 display is darker (Display, "Darker at night").
+
+**Pictures (N16R8):** Now playing shows a 32x32 picture at the top left, the text moves right of it. AirPlay:
+the cover the phone sends (JPEG or PNG, stretched and dithered). Radio: the station's logo from radio-browser.info
+(its favicon, found by stream URL, else by name; up to 4 candidates are tried), reduced to what stands out from
+its border colour. A logo shows only 30 s after tuning in and 20 s after each new song, then the mast again, so
+it cannot burn into the glass. Logos are kept for the session (48 stations); a station without one is asked
+again after 6 hours. TLS takes its buffers from PSRAM, so HTTPS icons load while a station plays.
+`/pic?url=...&name=...` returns the logo as the display gets it (PBM), `/pic?cover=1` the cover.
+
+**Weather:** web page, Display, "Weather for": a town (empty = none). open-meteo.com finds it once and gives the
+temperature and a sign (sun, clouds, fog, rain, snow, thunder) every 15 minutes, no key. Shown on the idle
+clock, the standby clock and under the stars' clock, not while something plays.
 
 ## Internet radio (N16R8 only)
 
@@ -208,7 +220,8 @@ both ways. `/status` has an `airplay` block (packets, asked again, lost, late, d
 ## Web page and update
 
 `http://<ip>:5000/`: status, volume, jitter cushion, VFD on/off, brightness and clock, encoder steps and
-direction, Wi-Fi, name, firmware upload, restart. `/status` is what verpixeld reads.
+direction, weather place, the songs played (`/history`, JSON), Wi-Fi, name, firmware upload, restart.
+`/status` is what verpixeld reads.
 
 ```powershell
 curl.exe -H "Expect:" --data-binary "@_build/verpixeld_speaker/verpixeld_speaker.ino.bin" http://<ip>:5000/update

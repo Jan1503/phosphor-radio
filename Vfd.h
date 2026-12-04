@@ -147,16 +147,19 @@ struct Vfd {
     g.drawVLine(x + 4, y - 7, 7);
   }
 
-  void marquee(const char *text, int y, uint32_t now, uint32_t &since, char *last, size_t lastN) {
+  /** A line that scrolls round when it is wider than the room from x0 to the right edge. */
+  void marquee(const char *text, int y, uint32_t now, uint32_t &since, char *last, size_t lastN, int x0 = 0) {
     if (strcmp(text, last) != 0) { snprintf(last, lastN, "%s", text); since = now; }
-    int w = g.getUTF8Width(text);
-    if (w <= 128) { g.drawUTF8(0, y, text); return; }
+    int w = g.getUTF8Width(text), room = 128 - x0;
+    if (w <= room) { g.drawUTF8(x0, y, text); return; }
     // Wait 1.5 s at the start, then scroll at 35 px/s round and round.
     int span = w + 32;
     uint32_t t = now - since;
     int off = t < 1500 ? 0 : (int)(((t - 1500) * 35 / 1000) % span);
-    g.drawUTF8(-off, y, text);
-    if (w - off < 128) g.drawUTF8(span - off, y, text);
+    if (x0) g.setClipWindow(x0, 0, 128, 64);
+    g.drawUTF8(x0 - off, y, text);
+    if (w - off < room) g.drawUTF8(x0 + span - off, y, text);
+    if (x0) g.setMaxClipWindow();
   }
 
   static void clockText(char *out, size_t n, bool seconds) {
@@ -217,10 +220,20 @@ struct Vfd {
     if (!title[0]) snprintf(title, sizeof title, "%s", isRadio ? "Radio" : isAir ? "AirPlay" : audio.live ? "verpixeld" : "");
     if (!artist[0] && !isRadio && !isAir && (host.setFlags & 8)) snprintf(artist, sizeof artist, "Radio");
 
+    // The cover (AirPlay) or the station's logo (radio), 32 x 32 at the top left; the text moves right of it.
+    static uint8_t pic[PicBytes];
+    // A logo stands still for as long as the station plays: shown only 30 s after tuning in and 20 s after
+    // each new song (then the mast again), so it cannot burn into the glass. A cover changes with the song.
+    bool logoTime = now - radio.tunedAt < 30000 || now - titleSince < 20000;
+    bool hasPic = isAir ? pictures.getCover(pic)
+                : isRadio ? (pictures.getLogo(radio.url, radio.station, pic) && logoTime) : false;
+    int x0 = hasPic ? PicSize + 3 : 0;
+    if (hasPic) g.drawBitmap(0, 0, PicSize / 8, PicSize, pic);
+
     g.setFont(u8g2_font_7x13B_tf);
-    marquee(title, 11, now, titleSince, lastTitle, sizeof lastTitle);
+    marquee(title, 11, now, titleSince, lastTitle, sizeof lastTitle, x0);
     g.setFont(u8g2_font_5x8_tf);
-    marquee(artist, 21, now, artistSince, lastArtist, sizeof lastArtist);
+    marquee(artist, 21, now, artistSince, lastArtist, sizeof lastArtist, x0);
 
     // Time and bar (files with a length); radio and streams show only the time that runs. Sound that no
     // player owns (a camera in the VLC extension, an extension's own sound) has no time: a blinking LIVE.
@@ -232,13 +245,15 @@ struct Vfd {
       if (!radio.playing) snprintf(st, sizeof st, "stopped");
       else if (!audio.live) snprintf(st, sizeof st, "%s", failed ? "no signal" : "tuning...");
       else snprintf(st, sizeof st, "RADIO");
-      if (audio.live) {
+      if (audio.live && !hasPic) {
         radioMast(0, 23, now);
         g.drawStr(20, 32, st);
+      } else if (audio.live) {
+        g.drawStr(x0, 32, st);   // the logo stands for the mast
       } else {
         // "tuning" with dots that come one by one.
         if (radio.playing && !failed) st[6 + (now / 400) % 4] = 0;
-        g.drawStr(0, 32, st);
+        g.drawStr(x0, 32, st);
       }
       if (radio.codec[0] && audio.live) {
         if (radio.bitrate) snprintf(cb, sizeof cb, "%s %luk", radio.codec, (unsigned long)radio.bitrate);
@@ -253,8 +268,9 @@ struct Vfd {
       pos = airplay.positionMs() / 1000;
       dur = airplay.lengthMs() / 1000;
       if (!dur || airplay.paused || !airplay.streaming) {
-        airplayIcon(0, 24);
-        g.drawStr(13, 32, airplay.paused ? "paused" : airplay.streaming ? "AIRPLAY" : "waiting...");
+        const char *s = airplay.paused ? "paused" : airplay.streaming ? "AIRPLAY" : "waiting...";
+        if (hasPic) g.drawStr(x0, 32, s);
+        else { airplayIcon(0, 24); g.drawStr(13, 32, s); }
         return drawPlayingRest(now);
       }
     } else if (host.state != Playing && host.state != Paused && audio.live) {
@@ -263,14 +279,14 @@ struct Vfd {
       return drawPlayingRest(now);
     }
     snprintf(a, sizeof a, "%lu:%02lu", (unsigned long)(pos / 60), (unsigned long)(pos % 60));
-    g.drawStr(0, 32, a);
+    g.drawStr(x0, 32, a);
     if (dur > 0) {
       snprintf(b, sizeof b, "%lu:%02lu", (unsigned long)(dur / 60), (unsigned long)(dur % 60));
       int bw = g.getStrWidth(b);
       g.drawStr(128 - bw, 32, b);
-      int x0 = g.getStrWidth(a) + 4, x1 = 128 - bw - 4;
-      g.drawFrame(x0, 26, x1 - x0, 6);
-      g.drawBox(x0, 26, (x1 - x0) * min<uint32_t>(pos, dur) / dur, 6);
+      int bx0 = x0 + g.getStrWidth(a) + 4, bx1 = 128 - bw - 4;
+      g.drawFrame(bx0, 26, bx1 - bx0, 6);
+      g.drawBox(bx0, 26, (bx1 - bx0) * min<uint32_t>(pos, dur) / dur, 6);
     } else if (host.state == Paused) {
       g.drawStr(40, 32, "paused");
     }
@@ -347,6 +363,51 @@ struct Vfd {
     g.drawBox(2, 54, 124 * effectiveVolume() / 100, 6);
   }
 
+  /** A 9 x 7 weather sign, top left at x, y: 0 sun .. 6 thunder (Weather::kind). */
+  void weatherIcon(int x, int y, int k) {
+    auto cloud = [&](int cx, int cy) {   // 9 x 4
+      g.drawHLine(cx + 2, cy, 4);
+      g.drawHLine(cx + 1, cy + 1, 7);
+      g.drawHLine(cx, cy + 2, 9);
+      g.drawHLine(cx, cy + 3, 9);
+    };
+    switch (k) {
+      case 0:   // sun: a disc with rays
+        g.drawDisc(x + 4, y + 3, 2);
+        g.drawPixel(x + 4, y); g.drawPixel(x + 4, y + 6); g.drawPixel(x + 1, y + 3); g.drawPixel(x + 7, y + 3);
+        g.drawPixel(x + 2, y + 1); g.drawPixel(x + 6, y + 1); g.drawPixel(x + 2, y + 5); g.drawPixel(x + 6, y + 5);
+        break;
+      case 1: g.drawDisc(x + 6, y + 2, 2); cloud(x, y + 3); break;
+      case 2: cloud(x, y + 2); break;
+      case 3: for (int r = 0; r < 3; r++) g.drawHLine(x + (r & 1), y + 1 + r * 2, 8); break;
+      case 4: cloud(x, y); for (int i = 0; i < 3; i++) g.drawPixel(x + 1 + i * 3, y + 5 + (i & 1)); break;
+      case 5: cloud(x, y); for (int i = 0; i < 3; i++) { g.drawPixel(x + 1 + i * 3, y + 5); g.drawPixel(x + 1 + i * 3, y + 6); } break;
+      default: cloud(x, y); g.drawLine(x + 5, y + 4, x + 3, y + 6); g.drawPixel(x + 4, y + 5); break;
+    }
+  }
+  /** "12°" (the temperature, rounded), "" without weather. */
+  static void weatherText(char *out, size_t n) {
+    if (!weather.valid) { out[0] = 0; return; }
+    snprintf(out, n, "%d\xC2\xB0", (int)lroundf(weather.temp));
+  }
+  /** Sign and temperature with the baseline at y, starting at x; returns the width (0 without weather). */
+  int weatherBadge(int x, int y) {
+    char t[12];
+    weatherText(t, sizeof t);
+    if (!t[0]) return 0;
+    g.setFont(u8g2_font_5x8_tf);
+    weatherIcon(x, y - 7, weather.kind());
+    g.drawUTF8(x + 11, y, t);
+    return 11 + g.getUTF8Width(t);
+  }
+  int weatherWidth() {
+    char t[12];
+    weatherText(t, sizeof t);
+    if (!t[0]) return 0;
+    g.setFont(u8g2_font_5x8_tf);
+    return 11 + g.getUTF8Width(t);
+  }
+
   void drawIdle(uint32_t now) {
     char c[12];
     clockText(c, sizeof c, false);
@@ -362,6 +423,8 @@ struct Vfd {
     else if (millis() - host.lastSeen < 5000) snprintf(line, sizeof line, "verpixeld");
     else snprintf(line, sizeof line, "%s", WiFi.localIP().toString().c_str());
     g.drawStr(max(0, (128 - g.getStrWidth(line)) / 2 + dx), 54, line);
+    int ww = weatherWidth();
+    if (ww) weatherBadge(max(0, (128 - ww) / 2 + dx), 63);
   }
 
   void drawLines(const char *a, const char *b, const char *c) {
@@ -411,13 +474,19 @@ struct Vfd {
     g.setFont(u8g2_font_5x8_tf);
     int dw = g.getStrWidth(d);
     int lw = dw + (a[0] ? (d[0] ? 8 : 0) + 11 + g.getStrWidth(a) : 0);
-    int lx = constrain(x + (w - lw) / 2, 0, 128 - lw);
+    int ww = weatherWidth();
+    if (ww) lw += (lw ? 8 : 0) + ww;
+    int lx = constrain(x + (w - lw) / 2, 0, max(0, 128 - lw));
+    g.setFont(u8g2_font_5x8_tf);
     g.drawStr(lx, y + 14, d);
+    int ex = lx + dw;
     if (a[0]) {
-      int bx = lx + dw + (d[0] ? 8 : 0);
+      int bx = ex + (d[0] ? 8 : 0);
       bell(bx, y + 7, 0);
       g.drawStr(bx + 11, y + 14, a);
+      ex = bx + 11 + g.getStrWidth(a);
     }
+    if (ww) weatherBadge(ex + (ex > lx ? 8 : 0), y + 14);
   }
 
   /** The alarm rings: a big swinging bell, the time, and what the knob does. */
@@ -625,6 +694,17 @@ void Vfd::frame(uint32_t now) {
         char c[8];
         clockText(c, sizeof c, false);
         viewStars(g, now, c);
+        int ww = weatherWidth();
+        if (ww) {
+          // Under the drifting clock, on its own dark patch.
+          int wx = constrain(g_starsClock[0] + (g_starsClock[2] - ww) / 2, 0, 128 - ww);
+          int wy = g_starsClock[1] + 11;
+          if (wy > 63) wy = g_starsClock[1] - 17;
+          g.setDrawColor(0);
+          g.drawBox(wx - 2, wy - 8, ww + 4, 10);
+          g.setDrawColor(1);
+          weatherBadge(wx, wy);
+        }
       } else {
         drawIdle(now);
       }

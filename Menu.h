@@ -46,7 +46,7 @@ static void drawToast(uint32_t now) {
 enum Kind : uint8_t { K_SUB, K_LIST, K_TOGGLE, K_VALUE, K_ACTION, K_TEXT, K_STATION };
 enum Scr : uint8_t {
   S_TOP,                                                         // the carousel
-  S_RADIOM, S_RFAVS, S_RRECENT, S_RGENRES, S_RFOUND, S_RSEARCH,  // the board's radio
+  S_RADIOM, S_RFAVS, S_RRECENT, S_RGENRES, S_RFOUND, S_RSEARCH, S_SONGS,  // the board's radio
   S_VPX, S_FAVS, S_RADIO, S_WALL, S_LAYOUTS, S_VALARM, S_PLAYBACK, // verpixeld
   S_ALARMS, S_ALARMX,                                            // the board's alarms
   S_SOUND, S_DISPLAY, S_SETUP
@@ -170,6 +170,7 @@ static void build(uint8_t s) {
       add(K_SUB, I_NONE, "Search", "", S_RSEARCH);
       add(K_ACTION, I_RTOP, "Top Germany");
       add(K_SUB, I_NONE, "Genres", "", S_RGENRES);
+      add(K_SUB, I_NONE, "Songs", "", S_SONGS);
       if (radio.url[0]) {
         if (radio.favIndex >= 0) add(K_ACTION, I_RREMOVE, "Remove station");
         else add(K_ACTION, I_RSAVE, "Save station");
@@ -190,6 +191,18 @@ static void build(uint8_t s) {
             !strcmp(radio.recent[i].url, radio.url) && radio.playing ? ">" : "", 2, i);
       if (!radio.recentCount) add(K_TEXT, I_NONE, "Nothing played yet");
       break;
+    case S_SONGS: {
+      // What was played lately (radio titles and AirPlay songs), the newest first; the selected one scrolls.
+      g_title = "Songs";
+      SongEntry e;
+      char l[NameLen];
+      for (int i = 0; songs.get(i, e) && g_itemCount < MaxItems; i++) {
+        snprintf(l, sizeof l, "%s%s%s", e.time, e.time[0] ? " " : "", e.title);
+        add(K_TEXT, I_NONE, l);
+      }
+      if (!g_itemCount) add(K_TEXT, I_NONE, "No songs yet");
+      break;
+    }
     case S_RGENRES:
       g_title = "Genres";
       for (int i = 0; i < GenreCount; i++) add(K_ACTION, I_RGENRE, Genres[i][0], "", 0, i);

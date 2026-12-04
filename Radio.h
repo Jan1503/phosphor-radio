@@ -498,6 +498,7 @@ void audio_process_i2s(int16_t *outBuff, uint16_t validSamples, uint8_t bitsPerS
 
 void audio_showstreamtitle(const char *info) {
   snprintf(radio.streamTitle, sizeof radio.streamTitle, "%s", info);
+  songs.add(info, radio.station);
   Serial.printf("[radio] title %s\n", info);
 }
 
