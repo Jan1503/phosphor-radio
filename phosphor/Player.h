@@ -45,8 +45,11 @@ struct Biquad {
   }
   /** RBJ shelving filter: low (high = false) or high shelf at f Hz, gain in dB, slope 1. */
   void shelf(bool high, float f, float db, float fs) {
+    bool was = on;
     on = db != 0;
     if (!on) return;
+    // Switched on again: start from rest, not from what was left in it when it went off (a click).
+    if (!was) { z1[0] = z1[1] = z2[0] = z2[1] = 0; }
     float A = powf(10, db / 40), w = 2 * PI * f / fs, c = cosf(w), s = sinf(w);
     float alpha = s / 2 * sqrtf(2), sq = 2 * sqrtf(A) * alpha;
     float B0, B1, B2, A0, A1, A2;
@@ -59,7 +62,23 @@ struct Biquad {
     }
     b0 = B0 / A0; b1 = B1 / A0; b2 = B2 / A0; a1 = A1 / A0; a2 = A2 / A0;
   }
+  /** RBJ peaking filter: a bell at f Hz, gain in dB, bandwidth q (0.7 = about two octaves wide). */
+  void peak(float f, float db, float q, float fs) {
+    bool was = on;
+    on = db != 0;
+    if (!on) return;
+    if (!was) { z1[0] = z1[1] = z2[0] = z2[1] = 0; }
+    float A = powf(10, db / 40), w = 2 * PI * f / fs, c = cosf(w), alpha = sinf(w) / (2 * q);
+    float A0 = 1 + alpha / A;
+    b0 = (1 + alpha * A) / A0; b1 = -2 * c / A0; b2 = (1 - alpha * A) / A0;
+    a1 = -2 * c / A0; a2 = (1 - alpha / A) / A0;
+  }
 };
+
+// Where the bass control works (Hz): small speakers give little below their resonance, so the bell sits
+// just above it; chosen by ear (Sound, "Bass at").
+static const uint16_t BassFreqs[] = {80, 120, 160, 200, 250};
+static const int BassFreqCount = 5;
 
 struct Player {
   // One frame: left in the low half, right in the high half. 128 KB: in PSRAM where there is some (the
@@ -89,10 +108,13 @@ struct Player {
   I2SClass i2s;
   bool ampOn = false;
   uint32_t silentSince = 0;
-  // Bass and treble (shelves at 150 Hz and 6 kHz), balance; set from the menu, worked in by the player.
+  // Bass (a bell at cfg.bassHz, where the speakers still play) and treble (shelf at 4 kHz), balance; set
+  // from the menu, worked in by the player. A boost is kept from clipping by the limiter at the output, not by
+  // turning everything down (that made "+6 bass" sound like "6 dB quieter").
   Biquad lowShelf, highShelf;
   volatile bool eqDirty = true;
-  float balL = 1, balR = 1, headroom = 1;
+  float balL = 1, balR = 1;
+  float limGain = 1;                            // the output limiter's gain, 0..1
   volatile float blockL = 0, blockR = 0;        // peak of the last block per channel (before the volume), VU
   volatile float rmsL = 0, rmsR = 0;            // RMS of the last block per channel (before the volume)
   int16_t scopeL[ScopeLen], scopeR[ScopeLen];   // the last frames per channel (before the volume)
@@ -303,11 +325,8 @@ struct Player {
 
       if (eqDirty) {
         eqDirty = false;
-        lowShelf.shelf(false, 150, cfg.bass, rate);
-        highShelf.shelf(true, 6000, cfg.treble, rate);
-        // A boost would clip loud passages: take the largest boost off first.
-        int boost = max(0, (int)max(cfg.bass, cfg.treble));
-        headroom = powf(10, -boost / 20.0f);
+        lowShelf.peak(cfg.bassHz, cfg.bass, 0.7f, rate);
+        highShelf.shelf(true, 4000, cfg.treble, rate);
         balL = cfg.balance > 0 ? 1 - cfg.balance / 10.0f : 1;
         balR = cfg.balance < 0 ? 1 + cfg.balance / 10.0f : 1;
       }
@@ -332,8 +351,6 @@ struct Player {
         gainQ15 += (want - gainQ15) / 64;
         float fl = l, fr = rr;
         if (eq) {
-          fl *= headroom;
-          fr *= headroom;
           if (lowShelf.on) { fl = lowShelf.run(fl, 0); fr = lowShelf.run(fr, 1); }
           if (highShelf.on) { fl = highShelf.run(fl, 0); fr = highShelf.run(fr, 1); }
         }
@@ -348,8 +365,13 @@ struct Player {
           scopeL[sp] = (int16_t)constrain((int32_t)fl, -32767, 32767);
           scopeR[sp] = (int16_t)constrain((int32_t)fr, -32767, 32767);
         }
-        int32_t vl = constrain((int32_t)(fl * gainQ15 / 32768.0f), -32767, 32767);
-        int32_t vr = constrain((int32_t)(fr * gainQ15 / 32768.0f), -32767, 32767);
+        // Limiter: only where a boost would clip after the volume; at once down, back up within ~50 ms.
+        float ol = fl * gainQ15 / 32768.0f, orr = fr * gainQ15 / 32768.0f;
+        float op = fmaxf(fabsf(ol), fabsf(orr));
+        if (op * limGain > 32000.0f) limGain = 32000.0f / op;
+        else limGain += (1.0f - limGain) * 0.0005f;
+        int32_t vl = constrain((int32_t)(ol * limGain), -32767, 32767);
+        int32_t vr = constrain((int32_t)(orr * limGain), -32767, 32767);
         if (!stereo) vl = vr = (vl + vr) >> 1;
         if (toneCh) {
           // A quiet 1 kHz test tone, whatever the volume, on the chosen channel only.

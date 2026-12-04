@@ -49,8 +49,9 @@ struct Settings {
   bool stereo = true;         // two MAX98357A (left/right by their SD pins); off = one amp, mono mix
   uint16_t dupMs = 45;        // verpixeld sends each packet again this much later; 0 = no copies
   bool onlyBG = true;         // Wi-Fi 802.11b/g only, no 802.11n aggregation (stalls with U7 APs); restart
-  int8_t bass = 0;            // low shelf at 150 Hz, -6..+6 dB
-  int8_t treble = 0;          // high shelf at 6 kHz, -6..+6 dB
+  int8_t bass = 0;            // bass bell at bassHz, -6..+6 dB
+  uint16_t bassHz = 160;      // where the bass bell sits (BassFreqs)
+  int8_t treble = 0;          // high shelf at 4 kHz, -6..+6 dB
   int8_t balance = 0;         // -10 (left only) .. +10 (right only)
   uint8_t view = 0;           // 0 now playing, 1 VU needles, 2 LED level, 3 spectrum, 4 scope, 5 goniometer, 6 clock
   uint8_t idleMode = 1;       // idle: 0 the plain clock, 1 starfield with a drifting clock, 2 the scenes in turn
@@ -85,6 +86,7 @@ static void loadSettings() {
   cfg.dupMs = prefs.getUShort("dupms", 45);
   cfg.onlyBG = prefs.getBool("bg", true);
   cfg.bass = prefs.getChar("bass", 0);
+  cfg.bassHz = prefs.getUShort("bassf", 160);
   cfg.treble = prefs.getChar("treb", 0);
   cfg.balance = prefs.getChar("bal", 0);
   cfg.view = prefs.getUChar("view", 0);
@@ -118,6 +120,7 @@ static void saveSettings() {
   prefs.putUShort("dupms", cfg.dupMs);
   prefs.putBool("bg", cfg.onlyBG);
   prefs.putChar("bass", cfg.bass);
+  prefs.putUShort("bassf", cfg.bassHz);
   prefs.putChar("treb", cfg.treble);
   prefs.putChar("bal", cfg.balance);
   prefs.putUChar("view", cfg.view);

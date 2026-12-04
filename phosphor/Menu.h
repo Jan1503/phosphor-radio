@@ -53,7 +53,7 @@ enum Scr : uint8_t {
 };
 enum Id : uint8_t {
   I_NONE, I_WALLON, I_VIS, I_WALLBRIGHT, I_VSLEEP, I_ALARMON, I_ALARMTIME, I_SHUFFLE, I_REPEAT, I_REMEMBER,
-  I_BASS, I_TREBLE, I_BALANCE, I_STEREO, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
+  I_BASS, I_BASSF, I_TREBLE, I_BALANCE, I_STEREO, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
   I_RPLAY, I_RSAVE, I_RREMOVE, I_RTOP, I_RGENRE, I_TOVPX, I_SLEEP,
   I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_LOGOS, I_STANDBY, I_RESTART
 };
@@ -302,6 +302,8 @@ static void build(uint8_t s) {
       g_title = "Sound";
       snprintf(v, sizeof v, "%+d dB", cfg.bass);
       add(K_VALUE, I_BASS, "Bass", v);
+      snprintf(v, sizeof v, "%u Hz", cfg.bassHz);
+      add(K_VALUE, I_BASSF, "Bass at", v);
       snprintf(v, sizeof v, "%+d dB", cfg.treble);
       add(K_VALUE, I_TREBLE, "Treble", v);
       if (cfg.balance == 0) snprintf(v, sizeof v, "center");
@@ -428,6 +430,12 @@ static void adjust(uint8_t id, int d) {
   AlarmSet &a = alarmClock.set[menu.alarmIdx];
   switch (id) {
     case I_BASS: cfg.bass = constrain(cfg.bass + d, -6, 6); audio.eqDirty = true; saveSoon(); break;
+    case I_BASSF: {
+      int k = 0;
+      for (int i = 0; i < BassFreqCount; i++) if (BassFreqs[i] == cfg.bassHz) k = i;
+      cfg.bassHz = BassFreqs[constrain(k + d, 0, BassFreqCount - 1)];
+      audio.eqDirty = true; saveSoon(); break;
+    }
     case I_TREBLE: cfg.treble = constrain(cfg.treble + d, -6, 6); audio.eqDirty = true; saveSoon(); break;
     case I_BALANCE: cfg.balance = constrain(cfg.balance + d, -10, 10); audio.eqDirty = true; saveSoon(); break;
     case I_VFDB: cfg.vfdBright = constrain((int)cfg.vfdBright - d, 0, 15); saveSoon(); break;
