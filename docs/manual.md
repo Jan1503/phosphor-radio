@@ -88,7 +88,7 @@ in place: click, turn, click again. The menu closes after 15 s (search: 40 s).
 | Radio (N16R8) | play/stop, Stations (favorites), Recent (the last 10), Search (letter wheel), Top Germany, Genres, Songs (the last 40 titles with the time, radio and AirPlay), save/remove the station, sleep timer |
 | verpixeld | verpixeld's favorites and radio lists, wall (layouts, on/off, visualizer, brightness), its sleep timer and alarm, playback (shuffle, repeat, remember song) |
 | Alarm | the board's two alarms: on/off, time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (last station, a favorite, a beep), volume, "Try it now" |
-| Sound | bass (a bell at 80-250 Hz, "Bass at") and treble (shelf at 4 kHz), ±6 dB ( a limiter at the output keeps a boost from clipping), balance, stereo/mono, test tone left/right |
+| Sound | bass (a bell at 80-250 Hz, "Bass at") and treble (shelf at 4 kHz), ±6 dB (a limiter at the output keeps a boost from clipping), balance, stereo/mono, test tone left/right |
 | Display | brightness, view (7, see below; never changes by itself), animation (off or one of the scenes), animation after (1-30 min without the knob while something plays), animations change (off, 1, 5, 15, 30 min), idle picture (clock, stars or the scenes in turn), darker at night, station logos (N16R8, off by default) |
 | Setup | standby, IP, Wi-Fi, buffer, verpixeld seen, firmware, restart |
 
