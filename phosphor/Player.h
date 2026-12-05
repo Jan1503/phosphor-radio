@@ -7,8 +7,12 @@
 //
 // Stereo (default): two MAX98357A in parallel on BCLK/LRC/DIN; each picks its channel by the voltage on
 // its own SD pin (> 1.4 V left, 0.77..1.4 V right, below that the (L+R)/2 mix), wired at the amps.
-// GPIO 7 is then not used. Mono (cfg.stereo off): one amp, both I2S channels carry (L+R)/2 and GPIO 7
-// switches its SD pin (high = left channel on, low = off after 2 s of silence).
+// Mono (cfg.stereo off): one amp, both I2S channels carry (L+R)/2 and GPIO 7 switches its SD pin (high =
+// left channel on, low = off).
+// One amp with a stereo line out (cfg.stereo on, SD on GPIO 7): the amp's own SD resistor (Adafruit: 1 MOhm
+// to Vin) selects its (L+R)/2 mix, so GPIO 7 only ever pulls SD low (off) or lets go (input): driven high it
+// would pick the left channel alone. The PCM5102A gets real stereo.
+// The amp is off after 2 s of silence, and always while "Speaker" (cfg.speaker) is off: line out only.
 //
 // Jitter cushion (as on the reTerminal): a stream starts once the ring holds cfg.cushionStart ms. Each
 // underrun after the first 3 s of a stream adds 30 ms, up to 300 ms. More than 120 ms above the target is
@@ -108,6 +112,13 @@ struct Player {
   I2SClass i2s;
   bool ampOn = false;
   uint32_t silentSince = 0;
+  /** Amp on or off by its SD pin: mono drives it high (left channel), stereo only lets go (the amp's mix). */
+  void ampSwitch(bool on, bool stereo) {
+    if (!on) { pinMode(PIN_AMP_SD, OUTPUT); digitalWrite(PIN_AMP_SD, LOW); }
+    else if (stereo) pinMode(PIN_AMP_SD, INPUT);
+    else { pinMode(PIN_AMP_SD, OUTPUT); digitalWrite(PIN_AMP_SD, HIGH); }
+    ampOn = on;
+  }
   // Bass (a bell at cfg.bassHz, where the speakers still play) and treble (shelf at 4 kHz), balance; set
   // from the menu, worked in by the player. A boost is kept from clipping by the limiter at the output, not by
   // turning everything down (that made "+6 bass" sound like "6 dB quieter").
@@ -180,10 +191,8 @@ struct Player {
                                         psramFound() ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!ring) { Serial.println("[audio] no memory for the ring"); delay(2000); ESP.restart(); }
     targetMs = cfg.cushionStart;
-    if (!cfg.stereo) {
-      pinMode(PIN_AMP_SD, OUTPUT);
-      digitalWrite(PIN_AMP_SD, LOW);
-    }
+    pinMode(PIN_AMP_SD, OUTPUT);
+    digitalWrite(PIN_AMP_SD, LOW);     // amp off until sound comes
     if (PIN_DAC_MUTE >= 0) {
       pinMode(PIN_DAC_MUTE, OUTPUT);
       digitalWrite(PIN_DAC_MUTE, LOW);   // PCM5102A soft mute until sound comes
@@ -401,16 +410,15 @@ struct Player {
           else if (now - dacSilent > 2000) { digitalWrite(PIN_DAC_MUTE, LOW); dacOn = false; }
         }
       }
-      // Mono with one amp: amplifier off after 2 s of silence (no hiss), on before the first sound.
-      // Stereo: the SD pins are wired at the amps to pick the channel; GPIO 7 stays out of it.
-      if (!stereo) {
-        if (play || toneCh) {
-          silentSince = 0;
-          if (!ampOn) { digitalWrite(PIN_AMP_SD, HIGH); ampOn = true; }
-        } else if (ampOn) {
-          if (!silentSince) silentSince = now;
-          else if (now - silentSince > 2000) { digitalWrite(PIN_AMP_SD, LOW); ampOn = false; }
-        }
+      // Amp off after 2 s of silence (no hiss), on before the first sound; off at once with "Speaker" off.
+      // (Two amps in stereo have GPIO 7 not wired: then this changes nothing.)
+      if (cfg.speaker && (play || toneCh)) {
+        silentSince = 0;
+        if (!ampOn) ampSwitch(true, stereo);
+      } else if (ampOn) {
+        if (!cfg.speaker) ampSwitch(false, stereo);
+        else if (!silentSince) silentSince = now;
+        else if (now - silentSince > 2000) ampSwitch(false, stereo);
       }
       if (!play) memset(scope, 0, sizeof scope);
       i2s.write((uint8_t *)out, sizeof out);   // blocks until the DMA has room: this paces the loop

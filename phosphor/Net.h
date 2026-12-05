@@ -49,7 +49,8 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre
 <label>Bass (dB) <input type="number" id="bass" min="-6" max="6" style="width:70px"></label>
 <label>Bass at <select id="bassf"><option value="80">80 Hz</option><option value="120">120 Hz</option><option value="160">160 Hz</option><option value="200">200 Hz</option><option value="250">250 Hz</option></select></label>
 <label>Treble (dB, shelf at 4 kHz) <input type="number" id="treble" min="-6" max="6" style="width:70px"></label>
-<label>Stereo (two amps; off = one amp, mono, restart) <input type="checkbox" id="stereo"></label>
+<label>Stereo (two amps, or one amp mixing L+R itself with a stereo line out; off = one amp, mono, restart) <input type="checkbox" id="stereo"></label>
+<label>Speaker (off = line out only) <input type="checkbox" id="speaker"></label>
 <label>Wi-Fi 802.11b/g only (no aggregation; restart) <input type="checkbox" id="bg"></label>
 <label>Test tone <span><button onclick="set('tone','l')">Left</button> <button onclick="set('tone','r')">Right</button></span></label></fieldset>
 <fieldset><legend>Display (Noritake VFD)</legend>
@@ -85,7 +86,7 @@ function show(s){$('h').textContent=s.host;$('st').textContent=
 if(s.wx)$('wx').textContent=s.wx.err?s.wx.err:s.wx.valid?`${s.wx.found}: ${s.wx.temp} °C, code ${s.wx.code}`:(s.wx.place?'asking ...':'');
 $('vv').textContent=s.vol;if(first||document.activeElement!==$('vol'))$('vol').value=s.vol;
 if(first){$('mute').checked=!!s.mute;$('cush').value=s.cush;$('vfd').checked=!!s.vfd;$('vfdb').value=s.vfdb;
-$('vfdk').value=s.vfdk;$('encs').value=s.encs;$('encr').checked=!!s.encr;$('name').value=s.name;$('stereo').checked=!!s.stereo;$('bg').checked=!!s.bg;$('dupms').value=s.dupms;$('bass').value=s.bass;$('bassf').value=s.bassf;$('treble').value=s.treble;
+$('vfdk').value=s.vfdk;$('encs').value=s.encs;$('encr').checked=!!s.encr;$('name').value=s.name;$('stereo').checked=!!s.stereo;$('speaker').checked=!!s.speaker;$('bg').checked=!!s.bg;$('dupms').value=s.dupms;$('bass').value=s.bass;$('bassf').value=s.bassf;$('treble').value=s.treble;
 const vs=s.views||[];$('view').innerHTML=vs.slice(0,7).map((n,i)=>`<option value="${i}">${n}</option>`).join('');$('view').value=s.view;$('anim').innerHTML='<option value="0">off</option>'+vs.slice(7).map((n,i)=>`<option value="${i+1}">${n}</option>`).join('');$('anim').value=s.anim;$('animaft').value=s.animaft;$('scmin').value=s.scmin;$('night').checked=!!s.night;$('logos').checked=!!s.logos;$('wxplace').value=s.wx?s.wx.place:'';
 if(!$('ssid').options.length){const o=document.createElement('option');o.textContent=s.ssid||'';$('ssid').appendChild(o)}first=false}}
 function poll(){if(!busy)fetch('/status').then(r=>r.json()).then(show).catch(()=>{})}
@@ -93,7 +94,7 @@ function set(k,v){fetch('/set?'+k+'='+encodeURIComponent(v),{method:'POST'}).the
 $('vol').oninput=e=>set('vol',e.target.value);$('mute').onchange=e=>set('mute',e.target.checked?1:0);
 for(const k of['cush','vfdb','vfdk','encs','name','dupms','scmin','anim','animaft','wxplace','bass','bassf','treble'])$(k).onchange=e=>set(k,e.target.value);
 $('view').onchange=e=>fetch('/view?n='+e.target.value,{method:'POST'});
-for(const k of['vfd','encr','stereo','bg','night','logos'])$(k).onchange=e=>set(k,e.target.checked?1:0);
+for(const k of['vfd','encr','stereo','speaker','bg','night','logos'])$(k).onchange=e=>set(k,e.target.checked?1:0);
 function scan(){$('msg').textContent='scanning...';fetch('/scan').then(r=>r.json()).then(l=>{$('ssid').innerHTML='';
 for(const n of l){const o=document.createElement('option');o.value=n.ssid;o.textContent=`${n.ssid} (${n.rssi} dBm${n.lock?', locked':''})`;$('ssid').appendChild(o)}
 $('msg').textContent=''})}
@@ -456,7 +457,8 @@ struct Net {
     j += "\",\"vfd\":" + String(cfg.vfd ? 1 : 0) + ",\"vfdb\":" + String(cfg.vfdBright);
     j += ",\"vfdk\":" + String(cfg.vfdKhz) + ",\"encs\":" + String(cfg.encSteps);
     j += ",\"encr\":" + String(cfg.encReverse ? 1 : 0) + ",\"cush\":" + String(cfg.cushionStart);
-    j += ",\"stereo\":" + String(cfg.stereo ? 1 : 0) + ",\"bg\":" + String(cfg.onlyBG ? 1 : 0);
+    j += ",\"stereo\":" + String(cfg.stereo ? 1 : 0) + ",\"speaker\":" + String(cfg.speaker ? 1 : 0)
+       + ",\"bg\":" + String(cfg.onlyBG ? 1 : 0);
     j += ",\"board\":\"" BOARD_NAME "\",\"reset\":\"" + String(resetReason()) + "\",\"fw\":\"" + String(g_fwState) + "\"";
     j += ",\"psram\":" + String(ESP.getPsramSize() / 1024) + ",\"psramFree\":" + String(ESP.getFreePsram() / 1024);
     uint8_t proto = 0;
@@ -661,6 +663,7 @@ struct Net {
       if (web->hasArg("encr")) { cfg.encReverse = web->arg("encr").toInt() != 0; save = true; }
       if (web->hasArg("name")) { cfg.name = web->arg("name"); cfg.name.trim(); save = true; }
       if (web->hasArg("stereo")) { cfg.stereo = web->arg("stereo").toInt() != 0; save = true; }
+      if (web->hasArg("speaker")) { cfg.speaker = web->arg("speaker").toInt() != 0; save = true; }
       if (web->hasArg("bg")) { cfg.onlyBG = web->arg("bg").toInt() != 0; save = true; }
       if (web->hasArg("scmin")) { cfg.sceneMin = constrain(web->arg("scmin").toInt(), 0, 60); save = true; }
       if (web->hasArg("anim")) { cfg.anim = constrain(web->arg("anim").toInt(), 0, SceneCount); save = true; }

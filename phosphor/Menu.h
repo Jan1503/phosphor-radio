@@ -53,7 +53,7 @@ enum Scr : uint8_t {
 };
 enum Id : uint8_t {
   I_NONE, I_WALLON, I_VIS, I_WALLBRIGHT, I_VSLEEP, I_ALARMON, I_ALARMTIME, I_SHUFFLE, I_REPEAT, I_REMEMBER,
-  I_BASS, I_BASSF, I_TREBLE, I_BALANCE, I_STEREO, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
+  I_BASS, I_BASSF, I_TREBLE, I_BALANCE, I_STEREO, I_SPEAKER, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
   I_RPLAY, I_RSAVE, I_RREMOVE, I_RTOP, I_RGENRE, I_TOVPX, I_SLEEP,
   I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_LOGOS, I_STANDBY, I_RESTART
 };
@@ -310,6 +310,7 @@ static void build(uint8_t s) {
       else snprintf(v, sizeof v, cfg.balance < 0 ? "L %d" : "R %d", abs(cfg.balance));
       add(K_VALUE, I_BALANCE, "Balance", v);
       add(K_TOGGLE, I_STEREO, "Stereo", onOff(cfg.stereo));
+      add(K_TOGGLE, I_SPEAKER, "Speaker", onOff(cfg.speaker));
       add(K_ACTION, I_TONEL, "Test tone left");
       add(K_ACTION, I_TONER, "Test tone right");
       break;
@@ -552,6 +553,11 @@ static void activate(const MItem &it) {
           cfg.stereo = !cfg.stereo;
           saveSettings();
           toast(cfg.stereo ? "Stereo" : "Mono");
+          break;
+        case I_SPEAKER:
+          cfg.speaker = !cfg.speaker;
+          saveSoon();
+          toast(cfg.speaker ? "Speaker on" : "Line out only");
           break;
       }
       break;

@@ -47,6 +47,7 @@ struct Settings {
   bool encReverse = false;
   uint16_t cushionStart = 100; // jitter cushion at a stream start, ms
   bool stereo = true;         // two MAX98357A (left/right by their SD pins); off = one amp, mono mix
+  bool speaker = true;        // the amps play; off = line out (PCM5102A) only, the amp's SD held low
   uint16_t dupMs = 45;        // verpixeld sends each packet again this much later; 0 = no copies
   bool onlyBG = true;         // Wi-Fi 802.11b/g only, no 802.11n aggregation (stalls with U7 APs); restart
   int8_t bass = 0;            // bass bell at bassHz, -6..+6 dB
@@ -83,6 +84,7 @@ static void loadSettings() {
   cfg.encReverse = prefs.getBool("encr", false);
   cfg.cushionStart = prefs.getUShort("cush", 100);
   cfg.stereo = prefs.getBool("st", true);
+  cfg.speaker = prefs.getBool("spk", true);
   cfg.dupMs = prefs.getUShort("dupms", 45);
   cfg.onlyBG = prefs.getBool("bg", true);
   cfg.bass = prefs.getChar("bass", 0);
@@ -117,6 +119,7 @@ static void saveSettings() {
   prefs.putBool("encr", cfg.encReverse);
   prefs.putUShort("cush", cfg.cushionStart);
   prefs.putBool("st", cfg.stereo);
+  prefs.putBool("spk", cfg.speaker);
   prefs.putUShort("dupms", cfg.dupMs);
   prefs.putBool("bg", cfg.onlyBG);
   prefs.putChar("bass", cfg.bass);
@@ -309,6 +312,7 @@ static void serialHelp() {
     "  enc <steps> [r]   encoder transitions per detent (2 or 4), r = reverse\n"
     "  cush <ms>         jitter cushion at a stream start (40..300)\n"
     "  stereo on|off     two amps left/right, or one amp with the mono mix (restart)\n"
+    "  speaker on|off    the amp plays; off = line out only\n"
     "  tone l|r|lr       1 kHz test tone for 3 s on the left, right or both channels\n"
     "  dup <ms>          verpixeld sends each packet again this much later (0 off, 8..225)\n"
     "  bg on|off         Wi-Fi 802.11b/g only (no 802.11n aggregation), restart\n"
@@ -361,6 +365,7 @@ static void handleSerial() {
     }
     else if (cmd == "cush") { cfg.cushionStart = constrain(arg.toInt(), 40, 300); saveSettings(); }
     else if (cmd == "stereo") { cfg.stereo = arg != "off"; saveSettings(); Serial.println("[spk] saved, restart to apply"); }
+    else if (cmd == "speaker") { cfg.speaker = arg != "off"; saveSettings(); Serial.printf("[spk] speaker %s\n", cfg.speaker ? "on" : "off"); }
     else if (cmd == "dup") { int v = arg.toInt(); cfg.dupMs = v <= 0 ? 0 : constrain(v, 8, 225); saveSettings(); printStatus(); }
     else if (cmd == "bg") { cfg.onlyBG = arg != "off"; saveSettings(); Serial.println("[spk] saved, restart to apply"); }
     else if (cmd == "tone") { audio.tone(arg == "l" ? 1 : arg == "r" ? 2 : 3); Serial.println("[spk] tone 3 s"); }

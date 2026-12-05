@@ -14,7 +14,7 @@ the **ESP32-S3-Zero**.
 |---|---|---|
 | Encoder CLK / DT / SW | 16 / 17 / 18 | 1 / 2 / 3 |
 | I2S BCLK / LRC / DOUT (MAX98357A and PCM5102A in parallel) | 4 / 5 / 6 | 4 / 5 / 6 |
-| MAX98357A SD (mono with one amp only) | 7 | 7 |
+| MAX98357A SD (one amp only) | 7 | 7 |
 | PCM5102A XSMT (soft mute; SCK, FMT to GND) | 15 | - (XSMT to 3V3) |
 | VFD SCK / RXD / /CSS / C/D / /RESET (via level shifter) | 9 / 10 / 11 / 12 / 13 | same |
 | RGB LED | 48 | 21 |
@@ -40,7 +40,7 @@ brown-out) and free memory.
  3    o  ENC SW    o  10  VFD RXD     (-> CN1 15)
  4    o  MAX BCLK  o  9   VFD SCK     (-> CN1 21)
  5    o  MAX LRC   o  8
- 6    o  MAX DIN   o  7   MAX SD (mono with one amp only)
+ 6    o  MAX DIN   o  7   MAX SD (one amp only)
 ```
 
 - **Two MAX98357A (stereo, default):** both on VIN 5 V, GND, BCLK 4, LRC 5, DIN 6 in parallel. Each picks its
@@ -48,6 +48,10 @@ brown-out) and free memory.
   with a resistor at the amp; GPIO 7 stays free. The web page has a left/right test tone.
 - **One MAX98357A (mono):** untick "Stereo" on the web page; SD on GPIO 7, which switches the amp off after
   2 s of silence.
+- **One MAX98357A plus a stereo line out (PCM5102A):** keep "Stereo" ticked and put SD on GPIO 7. The amp
+  plays the (L+R)/2 mix its own SD resistor selects (Adafruit board: 1 MOhm to Vin; other boards check),
+  the line out gets stereo. GPIO 7 only pulls SD low (amp off) or lets it go, never drives it high (that
+  would be the left channel alone). "Speaker" off in the Sound menu leaves the line out alone.
 - Speaker wires to + and − of each amp; never − to GND (bridged output). Two amps at full volume and the VFD
   together want a 5 V / 3 A supply. Feed everything from that supply, not from the S3's USB: the VFD's
   switch-on current made the S3 restart and the Wi-Fi weak.
@@ -88,7 +92,7 @@ in place: click, turn, click again. The menu closes after 15 s (search: 40 s).
 | Radio (N16R8) | play/stop, Stations (favorites), Recent (the last 10), Search (letter wheel), Top Germany, Genres, Songs (the last 40 titles with the time, radio and AirPlay), save/remove the station, sleep timer |
 | verpixeld | verpixeld's favorites and radio lists, wall (layouts, on/off, visualizer, brightness), its sleep timer and alarm, playback (shuffle, repeat, remember song) |
 | Alarm | the board's two alarms: on/off, time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (last station, a favorite, a beep), volume, "Try it now" |
-| Sound | bass (a bell at 80-250 Hz, "Bass at") and treble (shelf at 4 kHz), ±6 dB (a limiter at the output keeps a boost from clipping), balance, stereo/mono, test tone left/right |
+| Sound | bass (a bell at 80-250 Hz, "Bass at") and treble (shelf at 4 kHz), ±6 dB (a limiter at the output keeps a boost from clipping), balance, stereo/mono, speaker on/off (off = line out only), test tone left/right |
 | Display | brightness, view (7, see below; never changes by itself), animation (off or one of the scenes), animation after (1-30 min without the knob while something plays), animations change (off, 1, 5, 15, 30 min), idle picture (clock, stars or the scenes in turn), darker at night, station logos (N16R8, off by default) |
 | Setup | standby, IP, Wi-Fi, buffer, verpixeld seen, firmware, restart |
 
@@ -244,7 +248,7 @@ ring holds the jitter cushion (100 ms, `cush`); every underrun after the first 3
 more than 120 ms above the target is dropped from the old end. Lost packets (by sample index) are filled
 with silence so the timing holds; drift between verpixeld and the I2S clock is held by dropping or
 repeating one sample per 5 ms block while the average fill is off by more than 15 ms. Wi-Fi power save is
-off. In mono with one amp, the amplifier is switched off after 2 s of silence.
+off. The amp on GPIO 7 is switched off after 2 s of silence, and while "Speaker" is off.
 
 **Views** (full screen, levels before the volume, 0 VU = -12 dBFS RMS): two VU instruments with the VU
 scale, a heavy red zone, peak LED and a sprung needle that overshoots a hair; a deck-style LED meter with

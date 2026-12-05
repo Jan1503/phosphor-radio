@@ -25,7 +25,7 @@ One rotary encoder does everything; a web page on the board does the rest.
 | **Display** | 7 views (now playing, VU needles, LED meter, spectrum, scope, goniometer, big clock) and 6 animations that take over after a few quiet minutes. Burn-in aware: nothing stands still for long. |
 | **Clock and alarm** | Two alarms with fade-in (station or beep), snooze, sleep timer, a dim standby clock, the weather from open-meteo.com on the idle clocks. |
 | **Songs played** | The last 40 titles with the time, from the radio and from AirPlay: "what was that song?" |
-| **Sound** | Stereo on two MAX98357A (or mono on one), bass and treble, balance, line out via PCM5102A. |
+| **Sound** | Stereo on two MAX98357A (or one amp, mono), bass and treble, balance, a stereo line out via PCM5102A; the speaker can be switched off for line out only. |
 | **Web page** | Everything above from a browser, plus Wi-Fi set-up, firmware update, `/status` JSON. |
 
 ## Gallery
