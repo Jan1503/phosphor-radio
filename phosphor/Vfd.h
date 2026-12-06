@@ -125,8 +125,17 @@ struct Vfd {
     g.drawStr(nx, 33, name);
     g.drawHLine(nx, 37, nw);                    // a fine line under the name, as on a hi-fi front
     g.setFont(u8g2_font_4x6_tf);
-    static const char Sub[] = "radio \xC2\xB7 airplay \xC2\xB7 verpixeld";
-    g.drawUTF8((128 - g.getUTF8Width(Sub)) / 2, 50, Sub);
+    // What it plays, the words apart by a dot with 2 px on each side ("radio · dlna · ..." with spaces
+    // would be 136 px of 4x6, wider than the glass).
+    static const char *const Words[] = {"radio", "dlna", "airplay", "verpixeld"};
+    int w = 3 * 5;
+    for (const char *word : Words) w += g.getStrWidth(word);
+    int x = (128 - w) / 2;
+    for (int i = 0; i < 4; i++) {
+      if (i) { g.drawPixel(x + 2, 47); x += 5; }
+      g.drawStr(x, 50, Words[i]);
+      x += g.getStrWidth(Words[i]);
+    }
     g.drawStr((128 - g.getStrWidth(FW_VERSION)) / 2, 61, FW_VERSION);
   }
 
@@ -256,7 +265,8 @@ struct Vfd {
     // A logo stands still for as long as the station plays: shown only 30 s after tuning in and 20 s after
     // each new song (then the mast again), so it cannot burn into the glass. A cover changes with the song.
     bool logoTime = now - radio.tunedAt < 30000 || now - titleSince < 20000;
-    bool hasPic = isAir ? pictures.getCover(pic)
+    bool isTrack = isRadio && radio.music;   // a track from the music library: its album art, time and bar
+    bool hasPic = isAir || isTrack ? pictures.getCover(pic)
                 : isRadio && cfg.logos ? (pictures.getLogo(radio.url, radio.station, pic) && logoTime) : false;
     int x0 = hasPic ? PicSize + 3 : 0;
     if (hasPic) g.drawBitmap(0, 0, PicSize / 8, PicSize, pic);
@@ -269,7 +279,7 @@ struct Vfd {
     // Time and bar (files with a length); radio and streams show only the time that runs. Sound that no
     // player owns (a camera in the VLC extension, an extension's own sound) has no time: a blinking LIVE.
     char a[12], b[12];
-    if (isRadio) {
+    if (isRadio && !isTrack) {
       // The radio: its state on the left (an antenna with waves while it plays), codec and bit rate right.
       char st[24] = "", cb[20] = "";
       bool failed = radio.error[0] && !radio.connecting;
@@ -294,7 +304,15 @@ struct Vfd {
       return drawPlayingRest(now);
     }
     uint32_t pos = positionMs() / 1000, dur = host.durMs / 1000;
-    if (isAir) {
+    if (isTrack) {
+      pos = radio.posS;
+      dur = radio.durS;
+      const char *st = !radio.playing ? "stopped" : radio.paused ? "paused" : !audio.live ? "loading..." : nullptr;
+      if (st) {
+        g.drawStr(x0, 32, st);
+        return drawPlayingRest(now);
+      }
+    } else if (isAir) {
       // AirPlay: the song's time and bar if the phone sends its progress, else the AirPlay sign.
       pos = airplay.positionMs() / 1000;
       dur = airplay.lengthMs() / 1000;
@@ -638,12 +656,21 @@ static Vfd vfd;
 extern bool g_apMode;
 extern char g_apName[];
 
+// A firmware update is being written (set by each piece of the upload; 10 s without one = over). The
+// flash erases then hold up the cache again and again: a frame (fonts come from flash) took more than the
+// watchdog's 5 s and the board restarted in the middle of the upload. So the display stands still then.
+volatile uint32_t g_updateAt = 0;
+
 void Vfd::task(void *) {
   uint32_t repairAt = 0;
   esp_task_wdt_add(nullptr);
   for (;;) {
     esp_task_wdt_reset();
     uint32_t now = millis();
+    if (g_updateAt && now - g_updateAt < 10000) {
+      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
+      continue;
+    }
     if (cfg.vfd && vfd.ready) {
       vfd.frame(now);
       if (now - repairAt > 5000) {       // a disturbed command byte is undone within 5 s

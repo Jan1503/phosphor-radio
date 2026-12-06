@@ -3,7 +3,7 @@
 <h1 align="center">Phosphor</h1>
 
 <p align="center"><b>A Wi-Fi radio and speaker with a glowing vacuum-fluorescent display, on an ESP32-S3.</b><br>
-Internet radio · AirPlay from iPhone, iPad and Mac · alarm clock · a speaker for <a href="https://github.com/Jan1503/verpixeld">verpixeld</a></p>
+Internet radio · music from the NAS (DLNA) · AirPlay from iPhone, iPad and Mac · alarm clock · a speaker for <a href="https://github.com/Jan1503/verpixeld">verpixeld</a></p>
 
 ---
 
@@ -20,6 +20,7 @@ One rotary encoder does everything; a web page on the board does the rest.
 | | |
 |---|---|
 | **Internet radio** | Thousands of stations from [radio-browser.info](https://www.radio-browser.info): favorites, recently played, Top Germany, genres, and a search by letter wheel as on old tuners. MP3, AAC, OGG, FLAC. |
+| **Music** | The music on your NAS through its DLNA media server (MiniDLNA, Jellyfin, ...): folders, play all, shuffle, album art. MP3, AAC, FLAC, OGG. |
 | **AirPlay** | Shows up in the AirPlay list of iPhone, iPad and Mac (AirPlay 1 / RAOP, ALAC). Song, artist, cover and time from the phone; volume both ways; play/pause and next from the knob. |
 | **verpixeld** | Still the speaker it started as: [verpixeld](https://github.com/Jan1503/verpixeld) finds it like its other audio boards and streams to it ([PixTone](https://github.com/Jan1503/pixtone) over UDP), with title, clock and the wall visualizer. |
 | **Display** | 7 views (now playing, VU needles, LED meter, spectrum, scope, goniometer, big clock) and 6 animations that take over after a few quiet minutes. Burn-in aware: nothing stands still for long. |

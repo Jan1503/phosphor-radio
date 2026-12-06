@@ -53,6 +53,18 @@ struct Radio {
   int recentCount = 0;
   volatile uint32_t tunedAt = 0;   // millis() a new station was chosen: the display shows the tuning dial
 
+  // A track from the music library (Music.h) instead of a station: a file that ends. No reconnects, not
+  // "the last station"; at its end trackEnd() is called (the next track). station = the album.
+  volatile bool music = false;
+  volatile bool paused = false;
+  volatile bool trackFailed = false;   // the last track ended without a sound (would not play)
+  bool trackLive = false, endReported = false;
+  uint32_t endedAt = 0;
+  char nextTitle[128] = "";
+  uint32_t trackDur = 0;               // the server's length (s), until the decoder knows its own
+  volatile uint32_t posS = 0, durS = 0;
+  void (*trackEnd)() = nullptr;
+
   Station favs[FavMax];
   int favCount = 0;
 
@@ -65,7 +77,7 @@ struct Radio {
 
   SemaphoreHandle_t lock = nullptr;
   QueueHandle_t queue = nullptr;
-  enum CmdKind : uint8_t { C_PLAY, C_STOP, C_BROWSE };
+  enum CmdKind : uint8_t { C_PLAY, C_STOP, C_BROWSE, C_TRACK, C_PAUSE };
   struct Cmd {
     uint8_t kind;
     char name[StNameLen];
@@ -178,8 +190,23 @@ struct Radio {
     // At once, so the display and a second click see it (the task connects in a moment).
     source = SRC_RADIO;
     playing = true;
+    music = false;
+    paused = false;
     send(C_PLAY, name, u);
   }
+  /** A track (a file) from the music library; title = "Artist - Title", dur = its length if known. */
+  void playTrack(const char *album, const char *u, const char *title, uint32_t dur) {
+    if (!available) return;
+    snprintf(nextTitle, sizeof nextTitle, "%s", title);
+    trackDur = dur;
+    source = SRC_RADIO;
+    playing = true;
+    music = true;
+    paused = false;
+    send(C_TRACK, album, u);
+  }
+  /** Pause or go on (a track only; a station would fall behind its stream). */
+  void pause() { if (music && playing) send(C_PAUSE); }
   void playFav(int i) { if (i >= 0 && i < favCount) play(favs[i].name, favs[i].url); }
   void stop() { playing = false; send(C_STOP); }
   /** Back to verpixeld: the radio stops, verpixeld's sound plays again. */
@@ -270,6 +297,11 @@ struct Radio {
       if (dec->isRunning()) {
         snprintf(codec, sizeof codec, "%s", dec->getCodecname());
         bitrate = dec->getBitRate() / 1000;
+        if (music) {
+          posS = dec->getAudioCurrentTime();
+          uint32_t d = dec->getAudioFileDuration();
+          if (d) durS = d;
+        }
       }
       vTaskDelay(pdMS_TO_TICKS(dec->isRunning() ? 2 : 20));
     }
@@ -280,6 +312,10 @@ struct Radio {
       case C_PLAY: connect(c.name, c.url); break;
       case C_STOP: halt(); break;
       case C_BROWSE: fetchList(c.url); browsing = false; if (g_vfdTask) xTaskNotifyGive(g_vfdTask); break;
+      case C_TRACK: connect(c.name, c.url, true); break;
+      case C_PAUSE:
+        if (music && playing && (dec->isRunning() || paused) && dec->pauseResume()) paused = !paused;
+        break;
     }
   }
 
@@ -288,14 +324,15 @@ struct Radio {
     dec->stopSong();
     audio.pushAbort = false;
     connecting = false;
+    paused = false;
     streamTitle[0] = 0;
     codec[0] = 0;
     bitrate = 0;
     if (source == SRC_VERPIXELD) audio.switchSource(false, SampleRate);
   }
 
-  void connect(const char *name, const char *u) {
-    if (strcmp(u, url) != 0 || !audio.live) tunedAt = millis();   // a new station (not a reconnect)
+  void connect(const char *name, const char *u, bool track = false) {
+    if (!track && (strcmp(u, url) != 0 || !audio.live)) tunedAt = millis();   // a new station (not a reconnect)
     audio.pushAbort = true;
     dec->stopSong();
     audio.pushAbort = false;
@@ -309,10 +346,21 @@ struct Radio {
     source = SRC_RADIO;
     playing = true;
     connecting = true;
+    paused = false;
     startedAt = millis();
     audio.switchSource(true, 44100);
-    saveLast();
-    pushRecent(station, url);
+    music = track;
+    if (track) {
+      snprintf(streamTitle, sizeof streamTitle, "%s", nextTitle);
+      trackLive = endReported = false;
+      trackFailed = false;
+      endedAt = 0;
+      posS = 0;
+      durS = trackDur;
+    } else {
+      saveLast();
+      pushRecent(station, url);
+    }
     Serial.printf("[radio] %s %s\n", station, url);
     if (!dec->connecttohost(url)) {
       snprintf(error, sizeof error, "cannot connect");
@@ -321,11 +369,24 @@ struct Radio {
     }
   }
 
+  /** A track: when the decoder is done and the ring has played out, the next one (Music). */
+  void trackWatch(uint32_t now) {
+    if (paused || endReported) return;
+    if (dec->isRunning()) { if (audio.live) trackLive = true; endedAt = 0; return; }
+    if (!endedAt) endedAt = now;
+    if (audio.w - audio.r > 1024 && now - endedAt < 4000) return;   // its last second still playing
+    trackFailed = !trackLive;
+    endReported = true;
+    Serial.printf("[radio] track %s\n", trackFailed ? "would not play" : "ended");
+    if (trackEnd) trackEnd();
+  }
+
   /** Reconnects a station that should play but stopped (stream ended, Wi-Fi gone): after 5 s, then slower. */
   void watch() {
     uint32_t now = millis();
     if (connecting && audio.live) { connecting = false; retries = 0; }
     if (!playing || source != SRC_RADIO) return;
+    if (music) { trackWatch(now); return; }
     if (dec->isRunning()) {
       // Connected but no sound for 15 s: try again.
       if (!audio.live && now - startedAt > 15000 && now - audio.lastPacket > 15000) {

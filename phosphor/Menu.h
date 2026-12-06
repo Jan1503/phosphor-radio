@@ -43,19 +43,21 @@ static void drawToast(uint32_t now) {
 }
 
 // ---- the menu model ----
-enum Kind : uint8_t { K_SUB, K_LIST, K_TOGGLE, K_VALUE, K_ACTION, K_TEXT, K_STATION };
+enum Kind : uint8_t { K_SUB, K_LIST, K_TOGGLE, K_VALUE, K_ACTION, K_TEXT, K_STATION, K_MUSIC };
 enum Scr : uint8_t {
   S_TOP,                                                         // the carousel
   S_RADIOM, S_RFAVS, S_RRECENT, S_RGENRES, S_RFOUND, S_RSEARCH, S_SONGS,  // the board's radio
   S_VPX, S_FAVS, S_RADIO, S_WALL, S_LAYOUTS, S_VALARM, S_PLAYBACK, // verpixeld
   S_ALARMS, S_ALARMX,                                            // the board's alarms
-  S_SOUND, S_DISPLAY, S_SETUP
+  S_SOUND, S_DISPLAY, S_SETUP,
+  S_MUSIC                                                        // the music library (DLNA)
 };
 enum Id : uint8_t {
   I_NONE, I_WALLON, I_VIS, I_WALLBRIGHT, I_VSLEEP, I_ALARMON, I_ALARMTIME, I_SHUFFLE, I_REPEAT, I_REMEMBER,
   I_BASS, I_BASSF, I_TREBLE, I_BALANCE, I_STEREO, I_SPEAKER, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
   I_RPLAY, I_RSAVE, I_RREMOVE, I_RTOP, I_RGENRE, I_TOVPX, I_SLEEP,
-  I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_LOGOS, I_STANDBY, I_RESTART
+  I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_LOGOS, I_STANDBY, I_RESTART,
+  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE
 };
 
 struct MItem {
@@ -73,13 +75,14 @@ static const char *g_title = "";
 static const int Rows = 4;
 
 // The carousel: what it shows and where a click goes.
-enum Icon : uint8_t { IC_RADIO, IC_VPX, IC_ALARM, IC_SOUND, IC_DISPLAY, IC_SETUP };
+enum Icon : uint8_t { IC_RADIO, IC_MUSIC, IC_VPX, IC_ALARM, IC_SOUND, IC_DISPLAY, IC_SETUP };
 struct TopEntry { const char *label; uint8_t screen, icon; };
-static const TopEntry TopAll[] = {{"Radio", S_RADIOM, IC_RADIO}, {"verpixeld", S_VPX, IC_VPX},
+static const TopEntry TopAll[] = {{"Radio", S_RADIOM, IC_RADIO}, {"Music", S_MUSIC, IC_MUSIC}, {"verpixeld", S_VPX, IC_VPX},
                                   {"Alarm", S_ALARMS, IC_ALARM}, {"Sound", S_SOUND, IC_SOUND},
                                   {"Display", S_DISPLAY, IC_DISPLAY}, {"Setup", S_SETUP, IC_SETUP}};
-static const TopEntry *topEntry(int i) { return &TopAll[radio.available ? i : i + 1]; }
-static int topCount() { return radio.available ? 6 : 5; }
+// Radio and Music need the PSRAM: without it the carousel starts at verpixeld.
+static const TopEntry *topEntry(int i) { return &TopAll[radio.available ? i : i + 2]; }
+static int topCount() { return radio.available ? 7 : 5; }
 
 // The letter wheel: OK, DEL, space, letters, digits, a few signs.
 static const char WheelChars[] = "\x01\x02 ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789&-.'";
@@ -161,7 +164,7 @@ static void build(uint8_t s) {
     // ---- the board's radio ----
     case S_RADIOM:
       g_title = "Radio";
-      if (radio.url[0]) {
+      if (radio.url[0] && !radio.music) {
         bool on = radio.source == SRC_RADIO && radio.playing;
         add(K_ACTION, I_RPLAY, on ? "Stop" : "Play", on ? "" : radio.station);
       }
@@ -171,7 +174,7 @@ static void build(uint8_t s) {
       add(K_ACTION, I_RTOP, "Top Germany");
       add(K_SUB, I_NONE, "Genres", "", S_RGENRES);
       add(K_SUB, I_NONE, "Songs", "", S_SONGS);
-      if (radio.url[0]) {
+      if (radio.url[0] && !radio.music) {
         if (radio.favIndex >= 0) add(K_ACTION, I_RREMOVE, "Remove station");
         else add(K_ACTION, I_RSAVE, "Save station");
       }
@@ -218,6 +221,56 @@ static void build(uint8_t s) {
     case S_RSEARCH:
       g_title = "Search";
       break;
+
+    // ---- the music library ----
+    case S_MUSIC: {
+      if (!music.ready()) {
+        g_title = "Music";
+        if (music.searching) { add(K_TEXT, I_NONE, "Searching ..."); break; }
+        for (int i = 0; i < music.foundCount; i++) add(K_ACTION, I_MSERVER, music.found[i].name, "", 0, i);
+        if (!music.foundCount) add(K_TEXT, I_NONE, music.error[0] ? music.error : "No server yet");
+        add(K_ACTION, I_MSEARCH, "Search servers");
+        break;
+      }
+      g_title = music.listTitle;
+      if (music.loading) { add(K_TEXT, I_NONE, "Loading ..."); break; }
+      // A new page: the cursor to its top (or back where it was, after going up).
+      static uint32_t seenGen = 0;
+      if (seenGen != music.listGen) {
+        seenGen = music.listGen;
+        menu.sel = music.restoreSel >= 0 ? music.restoreSel : 0;
+        menu.top = max(0, menu.sel - Rows + 1);
+        music.restoreSel = -1;
+      }
+      bool tracks = false;
+      for (int i = 0; i < music.count; i++) if (!music.list[i].folder) tracks = true;
+      if (music.start > 0) add(K_ACTION, I_MLESS, "Previous page");
+      if (tracks) {
+        add(K_ACTION, I_MALL, "Play all");
+        add(K_ACTION, I_MSHUF, "Shuffle all");
+      }
+      for (int i = 0; i < music.count; i++) {
+        const MEntry &e = music.list[i];
+        if (e.folder) add(K_MUSIC, I_ENTRY, e.title, "", 1, i);
+        else {
+          bool on = radio.music && radio.playing && !strcmp(e.url, radio.url);
+          if (on) snprintf(v, sizeof v, ">");
+          else if (e.durS) snprintf(v, sizeof v, "%lu:%02lu", (unsigned long)(e.durS / 60), (unsigned long)(e.durS % 60));
+          else v[0] = 0;
+          add(K_MUSIC, I_ENTRY, e.title, v, 0, i);
+        }
+      }
+      if (music.start + music.count < music.total) {
+        snprintf(v, sizeof v, "%d more", music.total - music.start - music.count);
+        add(K_ACTION, I_MMORE, "Next page", v);
+      }
+      if (!music.count) add(K_TEXT, I_NONE, music.error[0] ? music.error : "Empty");
+      if (music.depth == 0) {
+        add(K_TOGGLE, I_MSHUFFLE, "Shuffle", onOff(music.shuffle));
+        add(K_ACTION, I_MSEARCH, "Server", music.serverName);
+      }
+      break;
+    }
 
     // ---- verpixeld ----
     case S_VPX:
@@ -413,6 +466,10 @@ static void enter(uint8_t screen, int index = -1) {
   int list = screen == S_FAVS ? 1 : screen == S_RADIO ? 2 : screen == S_LAYOUTS ? 3 : 0;
   if (list && g_lists[list - 1].active < g_lists[list - 1].total) menu.sel = g_lists[list - 1].active;
   if (screen == S_RFAVS && radio.favIndex >= 0) menu.sel = radio.favIndex;
+  if (screen == S_MUSIC) {
+    if (!music.ready()) { if (!music.foundCount) music.search(); }
+    else if (!music.count && !music.loading) music.home();
+  }
 }
 
 static void back() {
@@ -523,6 +580,15 @@ static void activate(const MItem &it) {
       closeMenu();
       break;
     }
+    case K_MUSIC:
+      if (it.target == 1) { music.open(it.index, menu.sel); menu.sel = menu.top = 0; }
+      else {
+        if (airplay.active) { toast("AirPlay is playing"); break; }
+        music.play(it.index);
+        toast(it.label);
+        closeMenu();
+      }
+      break;
     case K_LIST: {
       if (radio.source != SRC_VERPIXELD) { radio.toVerpixeld(); radio.saveSource(); }   // verpixeld plays again
       const PanelListData &L = g_lists[it.target - 1];
@@ -549,6 +615,7 @@ static void activate(const MItem &it) {
         }
         case I_NIGHT: cfg.nightDim = !cfg.nightDim; saveSoon(); break;
         case I_LOGOS: cfg.logos = !cfg.logos; saveSoon(); break;
+        case I_MSHUFFLE: music.setShuffle(!music.shuffle); break;
         case I_STEREO:
           cfg.stereo = !cfg.stereo;
           saveSettings();
@@ -577,6 +644,12 @@ static void activate(const MItem &it) {
           break;
         case I_RREMOVE: radio.removeFav(radio.favIndex); toast("Station removed"); break;
         case I_RTOP: radio.browse("top", "Top Germany"); enter(S_RFOUND); break;
+        case I_MALL: music.playAll(false); toast("Play all"); closeMenu(); break;
+        case I_MSHUF: music.playAll(true); toast("Shuffle"); closeMenu(); break;
+        case I_MMORE: music.page(1); break;
+        case I_MLESS: music.page(-1); break;
+        case I_MSEARCH: music.forget(); music.search(); break;
+        case I_MSERVER: music.chooseServer(it.index); break;
         case I_RGENRE: {
           char q[40];
           snprintf(q, sizeof q, "tag:%s", Genres[it.index][1]);
@@ -674,6 +747,7 @@ static void menuEvent(Ev e, int d) {
     case Ev::Hold:
     case Ev::LongHold:
       if (menu.editing) { menu.editing = false; menu.pendingAlarm = menu.pendingWall = -1; alarmClock.load(); }
+      else if (menu.screen == S_MUSIC && music.up()) {}   // one folder up (the cursor comes back with it)
       else back();
       break;
   }
@@ -729,6 +803,9 @@ static void uiEvent(Ev e, int d) {
             airplay.remote("playpause");
             toast(play ? "Play" : "Pause");
           }
+        } else if (isRadio && radio.music) {
+          if (radio.playing) { toast(radio.paused ? "Play" : "Pause"); radio.pause(); }
+          else if (music.hasNow) { music.again(); toast("Play"); }
         } else if (isRadio) {
           if (radio.playing) { radio.stop(); toast("Stop"); }
           else if (radio.url[0]) { radio.play(radio.station, radio.url); toast(radio.station); }
@@ -746,6 +823,9 @@ static void uiEvent(Ev e, int d) {
       case Ev::PressTurn:
         if (isAir) {
           airplay.remote(d > 0 ? "nextitem" : "previtem");
+          toast(d > 0 ? "Next" : "Previous");
+        } else if (isRadio && radio.music) {
+          if (d > 0) music.next(); else music.prev();
           toast(d > 0 ? "Next" : "Previous");
         } else if (isRadio) {
           int n = radio.stepFav(d > 0 ? 1 : -1);
@@ -773,7 +853,7 @@ static void menuLoop() {
   // "now", the unsigned difference huge, and the menu closed at once (04.12.).
   uint32_t now = millis();
   if (menu.screen == S_RSEARCH && menu.queryAt && (int32_t)(now - menu.queryAt) > 1200 && !radio.browsing) searchNow();
-  int32_t limit = menu.screen == S_RSEARCH || menu.screen == S_RFOUND ? 40000 : 15000;
+  int32_t limit = menu.screen == S_RSEARCH || menu.screen == S_RFOUND || menu.screen == S_MUSIC ? 40000 : 15000;
   if ((int32_t)(now - menu.lastInput) > limit) {
     if (menu.editing) commit(g_items[menu.sel].id);
     closeMenu();
@@ -827,6 +907,18 @@ static void drawIcon(U8G2 &g, uint8_t icon, int cx, int cy, uint32_t now, bool l
         arc(g, cx, top - 6, r, -40, 40);
         arc(g, cx, top - 6, r, 140, 220);
       }
+      break;
+    }
+    case IC_MUSIC: {
+      // Two beamed eighth notes; they hop in turn to the beat while they are in the middle.
+      int h1 = live ? (int)lroundf(2 * fmaxf(0, sinf(t * 6.0f))) : 0;
+      int h2 = live ? (int)lroundf(2 * fmaxf(0, sinf(t * 6.0f + PI))) : 0;
+      int x1 = cx - 9, y1 = cy + 9 - h1, x2 = cx + 7, y2 = cy + 6 - h2;
+      g.drawFilledEllipse(x1, y1, 4, 3);
+      g.drawFilledEllipse(x2, y2, 4, 3);
+      g.drawBox(x1 + 3, y1 - 17, 2, 17);
+      g.drawBox(x2 + 3, y2 - 17, 2, 17);
+      for (int k = 0; k < 3; k++) g.drawLine(x1 + 3, y1 - 17 + k, x2 + 4, y2 - 17 + k);
       break;
     }
     case IC_VPX: {
@@ -1028,12 +1120,12 @@ static void drawList(U8G2 &g, uint32_t now) {
     bool sel = i == menu.sel;
     char value[28];
     snprintf(value, sizeof value, "%s", it.value);
-    bool mark = (it.kind == K_LIST || it.kind == K_STATION) && strcmp(it.value, ">") == 0;
+    bool mark = (it.kind == K_LIST || it.kind == K_STATION || it.kind == K_MUSIC) && strcmp(it.value, ">") == 0;
     if (mark) value[0] = 0;
     // The row ends a few pixels left of the scroll bar, so its last sign (">") is never cut by it.
     int right = (g_itemCount > Rows ? 121 : 127);
     // A sub menu's ">" is drawn on its own at the right end, never clipped with a long value.
-    bool arrow = it.kind == K_SUB;
+    bool arrow = it.kind == K_SUB || (it.kind == K_MUSIC && it.target == 1);   // a folder too
     int valueRight = right - (arrow || (sel && menu.editing) ? 8 : 0);   // room for ">" (also while editing)
     // The value in full when it fits next to the whole label; else (a station name) about half the row.
     int vw = 0;

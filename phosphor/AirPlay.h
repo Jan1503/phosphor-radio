@@ -254,7 +254,9 @@ struct AirPlay {
   void releaseSource() {
     if (radio.source != SRC_AIRPLAY) return;     // someone chose another source already
     radio.source = prevSource;
-    if (prevSource == SRC_RADIO && prevRadio && radio.url[0]) radio.play(radio.station, radio.url);
+    if (prevSource == SRC_RADIO && prevRadio && radio.url[0] && radio.music)
+      radio.playTrack(radio.station, radio.url, radio.streamTitle, radio.durS);   // the track from its start
+    else if (prevSource == SRC_RADIO && prevRadio && radio.url[0]) radio.play(radio.station, radio.url);
     else if (prevSource == SRC_RADIO) audio.switchSource(true, 44100);
     else audio.switchSource(false, SampleRate);
   }

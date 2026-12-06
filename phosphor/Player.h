@@ -112,11 +112,10 @@ struct Player {
   I2SClass i2s;
   bool ampOn = false;
   uint32_t silentSince = 0;
-  /** Amp on or off by its SD pin: mono drives it high (left channel), stereo only lets go (the amp's mix). */
-  void ampSwitch(bool on, bool stereo) {
-    if (!on) { pinMode(PIN_AMP_SD, OUTPUT); digitalWrite(PIN_AMP_SD, LOW); }
-    else if (stereo) pinMode(PIN_AMP_SD, INPUT);
-    else { pinMode(PIN_AMP_SD, OUTPUT); digitalWrite(PIN_AMP_SD, HIGH); }
+  volatile uint32_t gapMax = 0;                 // longest time between two packets (ms), the loss log resets it
+  /** Amp on or off by its SD pin (push-pull in mono, open drain in stereo: see begin()). */
+  void ampSwitch(bool on) {
+    digitalWrite(PIN_AMP_SD, on ? HIGH : LOW);
     ampOn = on;
   }
   // Bass (a bell at cfg.bassHz, where the speakers still play) and treble (shelf at 4 kHz), balance; set
@@ -191,7 +190,9 @@ struct Player {
                                         psramFound() ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!ring) { Serial.println("[audio] no memory for the ring"); delay(2000); ESP.restart(); }
     targetMs = cfg.cushionStart;
-    pinMode(PIN_AMP_SD, OUTPUT);
+    // Mono drives SD high (left channel); stereo only pulls it low or lets go (open drain: the amp's own
+    // resistor then selects its mix). Set once here: pinMode in the player task (each amp switch) crashed it.
+    pinMode(PIN_AMP_SD, cfg.stereo ? OUTPUT_OPEN_DRAIN : OUTPUT);
     digitalWrite(PIN_AMP_SD, LOW);     // amp off until sound comes
     if (PIN_DAC_MUTE >= 0) {
       pinMode(PIN_DAC_MUTE, OUTPUT);
@@ -216,6 +217,7 @@ struct Player {
     const int16_t *pcm = (const int16_t *)(d + 16);
     uint32_t now = millis();
     bool resumed = !live || now - lastPacket > 500;
+    if (!resumed && now - lastPacket > gapMax) gapMax = now - lastPacket;   // longest silence of the air
 
     // A second copy of a packet that is already here.
     uint32_t &seen = seenSeq[seq & 63];
@@ -414,11 +416,11 @@ struct Player {
       // (Two amps in stereo have GPIO 7 not wired: then this changes nothing.)
       if (cfg.speaker && (play || toneCh)) {
         silentSince = 0;
-        if (!ampOn) ampSwitch(true, stereo);
+        if (!ampOn) ampSwitch(true);
       } else if (ampOn) {
-        if (!cfg.speaker) ampSwitch(false, stereo);
+        if (!cfg.speaker) ampSwitch(false);
         else if (!silentSince) silentSince = now;
-        else if (now - silentSince > 2000) ampSwitch(false, stereo);
+        else if (now - silentSince > 2000) ampSwitch(false);
       }
       if (!play) memset(scope, 0, sizeof scope);
       i2s.write((uint8_t *)out, sizeof out);   // blocks until the DMA has room: this paces the loop

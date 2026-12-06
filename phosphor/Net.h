@@ -1,3 +1,4 @@
+#include "esp_core_dump.h"
 // Network: Wi-Fi (station, or a set-up access point), PixTone on UDP 7779, web page and /status on 5000.
 #pragma once
 
@@ -9,6 +10,12 @@ static volatile uint32_t g_wifiDrops = 0, g_wifiDropReason = 0, g_wifiDropAt = 0
 static char g_wifiLog[6][48];
 static volatile uint8_t g_wifiLogPos = 0;
 static uint8_t g_lastBssid[6];
+
+// Loss log: each stretch of trouble with verpixeld's sound (gaps, losses, under- and overruns) with the
+// seconds since start it began and ended, the longest time no packet came, the signal and the internal
+// heap's largest block (the Wi-Fi driver's receive buffers come from there). Answers "when, and why".
+static char g_lossLog[8][112];
+static uint8_t g_lossPos = 0;
 
 static void wifiNote(const char *text) {
   uint8_t i = g_wifiLogPos++ % 6;
@@ -38,6 +45,14 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre
 <label>Add <input id="rn" placeholder="name" style="width:30%"><input id="ru" placeholder="http://..." style="flex:1"><button onclick="rc({add:1,name:$('rn').value,url:$('ru').value})">+</button></label>
 <label>Search radio-browser.info <input id="rq" placeholder="name, e.g. NDR" style="flex:1" onkeydown="if(event.key==='Enter')rsearch()"><button onclick="rsearch()">Search</button></label>
 <div id="found"></div></fieldset>
+<fieldset><legend>Music (DLNA)</legend>
+<div id="mnow" class="k">...</div>
+<label>Track <span><button onclick="mc({op:'prev'})">&#9664;&#9664;</button> <button onclick="mc({op:'pause'})">&#9654; / &#10074;&#10074;</button> <button onclick="mc({op:'next'})">&#9654;&#9654;</button></span></label>
+<label>Shuffle <input type="checkbox" id="mshuf" onchange="mc({op:'shuffle',on:this.checked?1:0})"></label>
+<div id="mlist"></div>
+<label>Server <span id="msrv" class="k" style="flex:1;margin-left:8px"></span><button onclick="mc({op:'search'})">Search</button></label>
+<label>Address <input id="maddr" placeholder="192.168.1.5:8200" style="flex:1"><button onclick="mc({op:'addr',a:$('maddr').value})">Use</button></label>
+<div id="msrvs"></div></fieldset>
 <fieldset><legend>Alarm and sleep</legend><div id="alarms"></div>
 <label>Sleep timer <span><span id="slp" class="k"></span> <button onclick="ac({sleep:1})">next step</button></span></label>
 <label>Standby <span><button onclick="ac({standby:1})">On</button> <button onclick="ac({standby:0})">Off</button></span></label></fieldset>
@@ -80,7 +95,7 @@ const $=id=>document.getElementById(id);let busy=false,first=true;
 function show(s){$('h').textContent=s.host;$('st').textContent=
 `${s.ip}  ${s.ssid} ${s.rssi} dBm  ch ${s.channel}  AP ${s.bssid}  up ${s.up} s  ${s.ver}\n`+
 `Wi-Fi drops ${s.drops} (last reason ${s.dropReason}, ${s.dropAgo} s ago)  AP changes ${s.apChanges}  heap ${s.heap} (min ${s.heapMin})\n`+
-`${(s.wifiLog||[]).join('  |  ')}\n${s.live?'playing':'idle'}  fill ${s.fillMs} ms  target ${s.lat} ms\n`+
+`${(s.wifiLog||[]).join('  |  ')}\n`+((s.lossLog||[]).length?`trouble: ${s.lossLog.join('\n         ')}\n`:'')+`${s.live?'playing':'idle'}  fill ${s.fillMs} ms  target ${s.lat} ms\n`+
 `underruns ${s.underrun}  overruns ${s.overrun}  lost ${s.lost}  packets ${s.packets}\n`+
 `gaps ${s.holes}  filled by copies ${s.filled}  copies ${s.dups}  late ${s.late}\n${s.title||''}`+(s.pics?`\npictures: ${s.pics}`:'');
 if(s.wx)$('wx').textContent=s.wx.err?s.wx.err:s.wx.valid?`${s.wx.found}: ${s.wx.temp} °C, code ${s.wx.code}`:(s.wx.place?'asking ...':'');
@@ -119,6 +134,23 @@ $('found').innerHTML=hits.map((s,i)=>`<label><span>${esc(s.name.trim())} <span c
 `<button onclick="rhit(${i},0)">&#9654;</button> <button onclick="rhit(${i},1)">+</button></span></label>`).join('')||'nothing found'})
 .catch(()=>$('found').textContent='radio-browser.info not reachable')}
 function rhit(i,add){const s=hits[i];rc(add?{add:1,name:s.name.trim(),url:s.url_resolved}:{url:s.url_resolved,name:s.name.trim()})}
+function fmt(s){return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
+function mshow(m){$('mnow').textContent=m.now?`${m.playing?(m.paused?'paused':'playing'):'stopped'}: ${m.now}${m.dur?'  '+fmt(m.pos)+' / '+fmt(m.dur):''}`:'nothing plays';
+$('msrv').textContent=m.server||'none chosen';$('mshuf').checked=!!m.shuffle;
+$('msrvs').innerHTML=(m.searching?'<div class="k">searching ...</div>':'')+(m.ready?'':m.servers.map((s,i)=>`<label><span>${esc(s)}</span><button onclick="mc({op:'server',i:${i}})">Use</button></label>`).join(''))+(m.error?`<div class="k">${esc(m.error)}</div>`:'');
+if(!m.ready){$('mlist').innerHTML='';return}
+let h=`<div class="k">${m.path.map(esc).join(' / ')}</div>`;
+if(m.depth)h+=`<label><span><button onclick="mc({op:'up'})">&#8592; up</button> <button onclick="mc({op:'home'})">top</button></span></label>`;
+if(m.loading)h+='<div class="k">loading ...</div>';else{
+if(m.tracks)h+=`<label><span><button onclick="mc({op:'all'})">Play all</button> <button onclick="mc({op:'all',sh:1})">Shuffle all</button></span></label>`;
+m.list.forEach((e,i)=>{h+=e.f?`<label><span><a href="#" style="color:#9cf" onclick="mc({op:'open',i:${i}});return false">&#128193; ${esc(e.t)}</a></span></label>`
+:`<label><span>${e.on?'&#9654; ':''}${esc(e.t)} <span class="k">${esc(e.a)}${e.d?' '+fmt(e.d):''}</span></span><button onclick="mc({op:'play',i:${i}})">&#9654;</button></label>`});
+if(m.start>0||m.start+m.list.length<m.total)h+=`<label><span class="k">${m.start+1}-${m.start+m.list.length} of ${m.total}</span><span>`+
+(m.start>0?`<button onclick="mc({op:'page',d:-1})">&#8592;</button> `:'')+(m.start+m.list.length<m.total?`<button onclick="mc({op:'page',d:1})">&#8594;</button>`:'')+'</span></label>';
+if(!m.list.length)h+='<div class="k">empty</div>'}
+$('mlist').innerHTML=h}
+function mpoll(){if(!busy)fetch('/music').then(r=>r.json()).then(mshow).catch(()=>{})}
+function mc(o){fetch('/music',{method:'POST',body:new URLSearchParams(o)}).then(r=>r.json()).then(mshow)}
 const DAYS=['every day','Mon-Fri','Sat-Sun','once'];let aEdit=false;
 function ashow(a){$('slp').textContent=(a.sleep?a.sleep+' min left':'off')+(a.standby?'  (standby)':'')+(a.ringing?'  RINGING':'');
 if(aEdit)return;let h='';a.alarms.forEach((x,i)=>{const t=String(Math.floor(x.min/60)).padStart(2,'0')+':'+String(x.min%60).padStart(2,'0');
@@ -137,6 +169,7 @@ function hpoll(){if(!busy)fetch('/history').then(r=>r.json()).then(l=>{$('songs'
 hpoll();setInterval(hpoll,10000);
 apoll();setInterval(apoll,3000);
 rpoll();setInterval(rpoll,2000);
+mpoll();setInterval(mpoll,2000);
 poll();setInterval(poll,1000);
 </script></body></html>)HTML";
 
@@ -366,6 +399,42 @@ struct Net {
     }
   }
 
+  String musicJson() {
+    String j = "{\"ready\":" + String(music.ready() ? 1 : 0) + ",\"server\":\"";
+    jsonEscape(j, music.serverName);
+    j += "\",\"searching\":" + String(music.searching ? 1 : 0) + ",\"error\":\"";
+    jsonEscape(j, music.error);
+    j += "\",\"servers\":[";
+    for (int i = 0; i < music.foundCount; i++) { if (i) j += ','; j += '"'; jsonEscape(j, music.found[i].name); j += '"'; }
+    j += "],\"path\":[";
+    for (int i = 0; i < music.depth; i++) { j += '"'; jsonEscape(j, music.path[i].title); j += "\","; }
+    j += '"'; jsonEscape(j, music.listTitle); j += '"';
+    j += "],\"depth\":" + String(music.depth) + ",\"loading\":" + String(music.loading ? 1 : 0);
+    j += ",\"start\":" + String(music.start) + ",\"total\":" + String(music.total);
+    j += ",\"shuffle\":" + String(music.shuffle ? 1 : 0) + ",\"list\":[";
+    bool tracks = false;
+    if (music.lock) xSemaphoreTake(music.lock, portMAX_DELAY);
+    for (int i = 0; i < music.count; i++) {
+      const MEntry &e = music.list[i];
+      if (i) j += ',';
+      j += "{\"t\":\""; jsonEscape(j, e.title);
+      j += "\",\"f\":" + String(e.folder ? 1 : 0);
+      if (!e.folder) {
+        tracks = true;
+        j += ",\"a\":\""; jsonEscape(j, e.artist);
+        j += "\",\"d\":" + String(e.durS);
+        j += ",\"on\":" + String(radio.music && radio.playing && !strcmp(e.url, radio.url) ? 1 : 0);
+      }
+      j += '}';
+    }
+    if (music.lock) xSemaphoreGive(music.lock);
+    j += "],\"tracks\":" + String(tracks ? 1 : 0) + ",\"now\":\"";
+    if (radio.music && radio.source == SRC_RADIO) jsonEscape(j, radio.streamTitle);
+    j += "\",\"playing\":" + String(radio.music && radio.playing ? 1 : 0) + ",\"paused\":" + String(radio.paused ? 1 : 0);
+    j += ",\"pos\":" + String(radio.posS) + ",\"dur\":" + String(radio.music ? radio.durS : 0) + "}";
+    return j;
+  }
+
   String radioJson() {
     String j;
     j.reserve(2400);
@@ -451,7 +520,15 @@ struct Net {
       if (j.endsWith("\"")) j += ',';
       j += '"'; jsonEscape(j, l); j += '"';
     }
-    j += "]";
+    j += "],\"lossLog\":[";
+    for (int i = 0; i < 8; i++) {
+      const char *l = g_lossLog[(g_lossPos + 1 + i) % 8];
+      if (!l[0]) continue;
+      if (j.endsWith("\"")) j += ',';
+      j += '"'; jsonEscape(j, l); j += '"';
+    }
+    j += "],\"blk\":" + String(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    j += "";
     j += ",\"ssid\":\""; jsonEscape(j, cfg.ssid.c_str());
     j += "\",\"title\":\""; jsonEscape(j, t);
     j += "\",\"vfd\":" + String(cfg.vfd ? 1 : 0) + ",\"vfdb\":" + String(cfg.vfdBright);
@@ -519,6 +596,29 @@ struct Net {
       j += "]";
       web->sendHeader("Access-Control-Allow-Origin", "*");
       web->send(200, "application/json", j);
+    });
+    // The last crash as the core dump in flash keeps it: task, PC, backtrace (decode with the build's ELF).
+    web->on("/coredump", HTTP_GET, [this]() {
+      esp_core_dump_summary_t *cs = (esp_core_dump_summary_t *)malloc(sizeof(esp_core_dump_summary_t));
+      String j;
+      if (!cs) j = "no memory";
+      else if (esp_core_dump_get_summary(cs) != ESP_OK) j = "no core dump";
+      else {
+        char t[96];
+        snprintf(t, sizeof t, "task %s pc 0x%08lx cause %lu vaddr 0x%08lx depth %lu%s\nbt", cs->exc_task,
+                 (unsigned long)cs->exc_pc, (unsigned long)cs->ex_info.exc_cause, (unsigned long)cs->ex_info.exc_vaddr,
+                 (unsigned long)cs->exc_bt_info.depth, cs->exc_bt_info.corrupted ? " corrupted" : "");
+        j = t;
+        for (uint32_t i = 0; i < cs->exc_bt_info.depth && i < 16; i++) {
+          snprintf(t, sizeof t, " 0x%08lx", (unsigned long)cs->exc_bt_info.bt[i]);
+          j += t;
+        }
+        j += "\nelf ";
+        snprintf(t, sizeof t, "%.16s", (const char *)cs->app_elf_sha256);   // kept as text: the ELF's sha256
+        j += t;
+      }
+      free(cs);
+      web->send(200, "text/plain", j);
     });
     web->on("/status", HTTP_GET, [this]() {
       web->sendHeader("Access-Control-Allow-Origin", "*");
@@ -612,6 +712,27 @@ struct Net {
     });
     // The radio: GET state and favorites; POST src=v|r, play=1, stop=1, fav=<i>, url=&name= (play),
     // add=1&name=&url=, del=<i>, move=<i>&d=-1|1.
+    web->on("/music", HTTP_ANY, [this]() {
+      if (web->method() == HTTP_POST) {
+        String op = web->arg("op");
+        int i = web->arg("i").toInt();
+        if (op == "search") { music.forget(); music.search(); }
+        else if (op == "addr") music.address(web->arg("a").c_str());
+        else if (op == "server") music.chooseServer(i);
+        else if (op == "home") music.home();
+        else if (op == "open") music.open(i, 0);
+        else if (op == "up") music.up();
+        else if (op == "page") music.page(web->arg("d").toInt() < 0 ? -1 : 1);
+        else if (op == "play" && !airplay.active) music.play(i);
+        else if (op == "all" && !airplay.active) music.playAll(web->arg("sh").toInt() != 0);
+        else if (op == "next") music.next();
+        else if (op == "prev") music.prev();
+        else if (op == "pause") { if (radio.music && radio.playing) radio.pause(); else if (music.hasNow) music.again(); }
+        else if (op == "shuffle") music.setShuffle(web->arg("on").toInt() != 0);
+        delay(40);   // the music task picks it up (loading, searching)
+      }
+      web->send(200, "application/json", musicJson());
+    });
     web->on("/radio", HTTP_ANY, [this]() {
       if (web->method() == HTTP_POST) {
         if (web->hasArg("src")) {
@@ -718,12 +839,15 @@ struct Net {
   void startUpdate() {
     updateOk = false;
     Serial.println("[ota] start");
+    g_updateAt = millis();                   // the display task stops drawing (see Vfd.h)
+    delay(60);                               // let a frame in progress finish
     vfd.splash("Update", "do not switch off");
     if (radio.playing) radio.stop();         // the whole Wi-Fi for the update (it plays again after the restart)
     if (Update.isRunning()) Update.abort();   // an upload cut off by Wi-Fi left one open
     Update.begin(UPDATE_SIZE_UNKNOWN);
   }
   void writeUpdate(uint8_t *buf, size_t n) {
+    g_updateAt = millis();
     if (Update.write(buf, n) != n) Serial.printf("[ota] write failed: %s\n", Update.errorString());
   }
   void endUpdate(size_t total) {
@@ -734,10 +858,109 @@ struct Net {
     web->send(200, "text/plain", updateOk ? "OK, restarting" : String("FAILED: ") + Update.errorString());
     // The old firmware is fine (it ran the update): keep it as the fallback, the new one must prove itself.
     if (updateOk) { confirmFirmware("before update"); delay(500); ESP.restart(); }
+    g_updateAt = 0;                          // failed: the display goes on
+  }
+
+  uint32_t troubleAt = 0;                  // the last second with trouble in the loss log (roam() reads it)
+
+  /** Once a second: was there trouble with the sound? Extends the last entry while it goes on. */
+  void lossWatch(uint32_t now) {
+    static uint32_t at = 0, holes0, filled0, under0, over0, late0, lastBad = 0, from = 0;
+    static uint32_t sHoles, sFilled, sUnder, sOver, sLate, sGap;
+    static int sRssi;
+    if (now - at < 1000) return;
+    bool first = at == 0;
+    at = now;
+    uint32_t h = audio.holes, f = audio.filled, u = audio.underruns, o = audio.overruns, l = audio.late;
+    uint32_t gap = audio.gapMax;
+    audio.gapMax = 0;
+    if (first) { holes0 = h; filled0 = f; under0 = u; over0 = o; late0 = l; return; }
+    uint32_t dh = h - holes0, df = f - filled0, du = u - under0, dov = o - over0, dl = l - late0;
+    holes0 = h; filled0 = f; under0 = u; over0 = o; late0 = l;
+    uint32_t lost = dh > df ? dh - df : 0;
+    bool bad = lost || du || dov || dl || (audio.live && gap > 150);
+    if (!bad) return;
+    int rssi = WiFi.RSSI();
+    if (!lastBad || now - lastBad > 3000) {
+      // A new stretch.
+      g_lossPos = (g_lossPos + 1) % 8;
+      from = now / 1000;
+      sHoles = sFilled = sUnder = sOver = sLate = sGap = 0;
+      sRssi = rssi;
+    }
+    lastBad = now;
+    troubleAt = now;
+    sHoles += dh; sFilled += df; sUnder += du; sOver += dov; sLate += dl;
+    if (gap > sGap) sGap = gap;
+    if (rssi < sRssi) sRssi = rssi;
+    snprintf(g_lossLog[g_lossPos], sizeof g_lossLog[0],
+             "%lu-%lu s: lost %lu of %lu gaps, under %lu, over %lu, late %lu, no packet %lu ms, %d dBm, blk %u",
+             (unsigned long)from, (unsigned long)(now / 1000), (unsigned long)(sHoles > sFilled ? sHoles - sFilled : 0), (unsigned long)sHoles,
+             (unsigned long)sUnder, (unsigned long)sOver, (unsigned long)sLate, (unsigned long)sGap, sRssi,
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  }
+
+  /**
+   * Roaming. The ESP32 stays on the access point it joined. After the reset button while verpixeld sends,
+   * the near one still holds the old link (a hard reset says no goodbye) and does not take the board back
+   * at once: it then joins a far one (seen: -74 dBm on channel 1 next to -37 dBm on 11) and stays there,
+   * with sound full of gaps (also seen: -60 dBm on channel 6, a third of the packets lost, no -65 to
+   * catch it). So all channels are scanned 20 s after each connection, when the sound has trouble (at most
+   * every 2 minutes) and after 15 s below -65 dBm (at most every 5 minutes); an access point of the same
+   * network at least 8 dB stronger -> move to it. Not on a strong link (-45 dBm or better): nothing to win.
+   * A scan costs some 100 ms of sound.
+   */
+  void roam(uint32_t now) {
+    static uint32_t weakSince = 0, lastScan = 0, connectedAt = 0;
+    static bool scanning = false, firstLook = false;
+    if (g_apMode || WiFi.status() != WL_CONNECTED) { weakSince = 0; connectedAt = 0; return; }
+    if (!connectedAt) { connectedAt = now; firstLook = true; }
+    if (scanning) {
+      int n = WiFi.scanComplete();
+      if (n == WIFI_SCAN_RUNNING) return;
+      scanning = false;
+      if (n < 0) return;
+      int cur = WiFi.RSSI(), best = -1;
+      String curB = WiFi.BSSIDstr();
+      for (int i = 0; i < n; i++)
+        if (WiFi.SSID(i) == cfg.ssid && WiFi.BSSIDstr(i) != curB && (best < 0 || WiFi.RSSI(i) > WiFi.RSSI(best)))
+          best = i;
+      char t[48];
+      if (best >= 0 && WiFi.RSSI(best) >= cur + 8) {
+        uint8_t bssid[6];
+        memcpy(bssid, WiFi.BSSID(best), 6);
+        int ch = WiFi.channel(best);
+        snprintf(t, sizeof t, "%d dBm -> %d dBm ch %d", cur, (int)WiFi.RSSI(best), ch);
+        wifiNote(t);
+        WiFi.scanDelete();
+        WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str(), ch, bssid);
+      } else {
+        snprintf(t, sizeof t, "%d dBm, nothing better", cur);
+        wifiNote(t);
+        WiFi.scanDelete();
+      }
+      return;
+    }
+    int rssi = WiFi.RSSI();
+    if (rssi == 0 || rssi >= -45) { weakSince = 0; firstLook = false; return; }
+    bool look = false;
+    if (firstLook && now - connectedAt > 20000) { firstLook = false; look = true; }
+    if (troubleAt && now - troubleAt < 3000 && (!lastScan || now - lastScan > 120000)) look = true;
+    if (rssi < -65) {
+      if (!weakSince) weakSince = now;
+      if (now - weakSince > 15000 && (!lastScan || now - lastScan > 300000)) look = true;
+    } else {
+      weakSince = 0;
+    }
+    if (look) {
+      lastScan = now;
+      scanning = WiFi.scanNetworks(true, false, false, 120) == WIFI_SCAN_RUNNING;
+    }
   }
 
   void loop() {
     if (web) web->handleClient();
+    lossWatch(millis());
     if (keyCheckAt && (int32_t)(millis() - keyCheckAt) >= 0) {
       keyCheckAt = 0;
       if (host.state == keyCheckState) toast("verpixeld did not answer");
@@ -780,26 +1003,7 @@ struct Net {
       startWeb(80);
     }
 
-    // A weak link for a minute (below -75 dBm): look again for the strongest access point. The ESP32 does
-    // not roam by itself; after a restart or a channel change it can sit on a far one.
-    static uint32_t weakSince = 0, lastRoam = 0;
-    if (WiFi.status() == WL_CONNECTED && !g_apMode) {
-      int rssi = WiFi.RSSI();
-      if (rssi < -75 && rssi != 0) {
-        if (!weakSince) weakSince = now;
-        if (now - weakSince > 60000 && now - lastRoam > 300000) {
-          lastRoam = now;
-          weakSince = 0;
-          char t[48];
-          snprintf(t, sizeof t, "weak (%d dBm): looking again", rssi);
-          wifiNote(t);
-          WiFi.disconnect(false, false);
-          WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
-        }
-      } else {
-        weakSince = 0;
-      }
-    }
+    roam(now);
 
     if (now - feedbackAt >= 100) {
       feedbackAt = now;

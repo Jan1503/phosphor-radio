@@ -78,11 +78,11 @@ shows the address while verpixeld has not been seen.
 | turn | volume (2 per detent, 4 when turned quickly) |
 | click | play / pause (radio: stop / play); during an animation it only ends the animation |
 | double click | mute on/off |
-| press + turn | next / previous (radio: next / previous favorite) |
+| press + turn | next / previous (radio: next / previous favorite; music: next / previous track) |
 | hold 0.6 s | menu |
 | hold 3 s | standby |
 
-**Menu:** a carousel of big animated symbols on top (Radio, verpixeld, Alarm, Sound, Display, Setup; the
+**Menu:** a carousel of big animated symbols on top (Radio, Music, verpixeld, Alarm, Sound, Display, Setup; the
 neighbours dithered at the edges): turn slides it, click opens. Inside: turn = choose, click = open /
 switch / start, hold = back (out of the menu from the carousel). A value (bass, alarm time, ...) is edited
 in place: click, turn, click again. The menu closes after 15 s (search: 40 s).
@@ -90,6 +90,7 @@ in place: click, turn, click again. The menu closes after 15 s (search: 40 s).
 | Menu | What is in it |
 |---|---|
 | Radio (N16R8) | play/stop, Stations (favorites), Recent (the last 10), Search (letter wheel), Top Germany, Genres, Songs (the last 40 titles with the time, radio and AirPlay), save/remove the station, sleep timer |
+| Music (N16R8) | the folders of a DLNA media server: open, play, play all, shuffle (see "Music from the network") |
 | verpixeld | verpixeld's favorites and radio lists, wall (layouts, on/off, visualizer, brightness), its sleep timer and alarm, playback (shuffle, repeat, remember song) |
 | Alarm | the board's two alarms: on/off, time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (last station, a favorite, a beep), volume, "Try it now" |
 | Sound | bass (a bell at 80-250 Hz, "Bass at") and treble (shelf at 4 kHz), ±6 dB (a limiter at the output keeps a boost from clipping), balance, stereo/mono, speaker on/off (off = line out only), test tone left/right |
@@ -179,6 +180,57 @@ in PSRAM, so a Wi-Fi gap of several seconds is not heard. How it is wired in:
 `url=...&name=...` (play), `add=1&name=...&url=...`, `del=<i>`, `move=<i>&d=-1|1`. On the serial console:
 `radio <url>`, `radio fav <n>`, `radio stop`, `radio v`, `radio top`, `radio tag:jazz`, `radio name:ndr`,
 `mem`.
+
+## Music from the network (DLNA, N16R8 only)
+
+Phosphor plays the music on a NAS or a PC through a DLNA / UPnP media server: MiniDLNA (ReadyMedia),
+Gerbera, Jellyfin with its DLNA plugin, a router's or NAS's own media server. It browses the server's
+folders, plays a track and the ones after it in the folder, in order or shuffled, with the album art as the
+cover and the track's time and bar on "now playing".
+
+**Server.** Menu, Music: the first time the board looks for media servers (SSDP); one found is taken at
+once, several are listed to choose from. Where the search finds nothing (a server in a container without
+host networking, another subnet), type its address on the web page under "Music": `192.168.1.5:8200`
+(MiniDLNA's `/rootDesc.xml` is tried) or the full URL of the server's description. The choice is kept;
+"Server" at the end of the top folder looks again.
+
+**MiniDLNA on a NAS (Docker / TrueNAS custom app)**, the music folder read-only:
+
+```yaml
+services:
+  minidlna:
+    image: vladgh/minidlna:latest
+    container_name: minidlna
+    network_mode: host            # SSDP (UDP 1900 multicast) only works with host networking
+    restart: unless-stopped
+    environment:
+      - PUID=568                  # the user that may read the music (TrueNAS "apps": 568)
+      - PGID=568
+      - TZ=Europe/Berlin
+      - MINIDLNA_FRIENDLY_NAME=NAS Music
+      - MINIDLNA_MEDIA_DIR=A,/media/music   # A = audio only
+      - MINIDLNA_INOTIFY=yes      # new files show up by themselves
+    volumes:
+      - /mnt/pool/Media/Music:/media/music:ro
+      - /mnt/pool/apps/minidlna:/minidlna   # its database (cache), log
+```
+
+MiniDLNA's top folder offers "Browse Folders" (the folders as they are on the disk, works without tags)
+next to Artist, Album, Genre (from the tags). Album art: `cover.jpg` / `folder.jpg` in the album's folder
+or a picture in the file; JPEG (baseline) and PNG are decoded.
+
+**Menu, Music:** turn = choose, click = open a folder / play a track (and the folder's tracks after it),
+hold = one folder up (at the top: back to the carousel). "Play all" and "Shuffle all" on top of a folder
+with tracks; "Next page" / "Previous page" for folders of more than 40 entries; "Shuffle" (kept) at the
+top folder. While a track plays: click = pause / go on, press + turn = next / previous track. At the end of
+a folder it stops (in order, the folder's next page plays on).
+
+**What plays:** what the radio's decoder knows: MP3, AAC (also .m4a), FLAC, Ogg Vorbis, Opus, WAV. ALAC and
+WMA do not; a track that will not play is skipped, after three in a row it stops.
+
+`/music` (GET) gives the server, the folder shown and what plays; POST `op=` `search`, `addr&a=host:port`,
+`server&i=`, `home`, `open&i=`, `up`, `page&d=-1|1`, `play&i=`, `all` (`&sh=1` shuffled), `next`, `prev`,
+`pause`, `shuffle&on=0|1`.
 
 ## AirPlay (N16R8 only)
 
@@ -270,7 +322,20 @@ the view (7-12 set the animation), and `/ui?e=turn|click|double|hold|long|presst
 `test=<i>`, `stop=1`, `sleep=1` (next step) or `sleep=<min>`, `standby=0|1`.
 
 **Access point choice:** the board scans all channels and takes the strongest access point (the default
-took the first one found from channel 1, a far one at -85 dBm); below -75 dBm for a minute it looks again.
+took the first one found from channel 1, a far one at -85 dBm). It does not roam by itself, and after the
+reset button while verpixeld sends, the near access point still holds the old link and the board can end up
+on a far one. So it scans all channels 20 s after each connection, when the sound has trouble (at most every
+2 minutes) and after 15 s below -65 dBm (at most every 5 minutes), and moves to an access point of the same
+network at least 8 dB stronger. Not at -45 dBm or better; a scan costs about 100 ms of sound.
+
+**Loss log:** `/status` `lossLog` (and the web page, "trouble") lists each stretch of trouble with
+verpixeld's sound: seconds since start, lost packets of the gaps, under- and overruns, late packets, the
+longest time without a packet, the weakest signal and the internal heap's largest block (`blk`).
+
+**Crashes:** the core dump of the last crash stays in flash; `GET /coredump` gives its task, PC and
+backtrace (decode with `xtensa-esp32s3-elf-addr2line -pfiaC -e phosphor.ino.elf <addresses>` of that
+build). During a firmware update the display stands still: the flash erases held up its frames past the
+task watchdog, which restarted the board in the middle of the upload.
 
 **Wi-Fi 802.11b/g only (default, web page "Wi-Fi 802.11b/g only"):** with UniFi U7 access points the ESP32
 kept its link but received nothing for 2 to 5 s every few seconds; the access point then retried at

@@ -30,7 +30,7 @@
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 
-#define FW_VERSION "0.9.0"
+#define FW_VERSION "0.10.0"
 #define PRODUCT "Phosphor"
 
 #include "Board.h"
@@ -274,6 +274,7 @@ static void uiEvent(Ev e, int d);
 #include "Pictures.h"
 #include "Weather.h"
 #include "AirPlay.h"
+#include "Music.h"
 #include "Alarm.h"
 #include "Vfd.h"
 #include "Net.h"
@@ -431,6 +432,7 @@ void setup() {
   songs.begin();     // before the radio: its first title comes at once
   radio.begin();
   if (radio.available) pictures.begin();
+  if (radio.available) { music.begin(); radio.trackEnd = Music::onTrackEnd; }
   weather.begin();
   airplay.begin();
   radio.resume();       // the station that played when the board went off
