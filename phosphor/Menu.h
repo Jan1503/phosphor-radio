@@ -1,7 +1,8 @@
 // The menu on the VFD, driven by the rotary encoder.
 //
 //   Main screen:  turn = volume, click = play/pause (radio: stop/play), double click = mute,
-//                 press + turn = next/previous (radio: favorite), hold = menu, hold 3 s = standby
+//                 press + turn = next/previous (radio: favorite), hold = menu, hold 3 s = standby;
+//                 a track paused: turn = where it goes on (10 s a detent, 60 s turned fast), click = on
 //   Standby:      click = on
 //   Alarm rings:  click = snooze, hold = alarm off, turn = volume
 //   Menu:         a carousel of big symbols on top (Radio, verpixeld, Alarm, Sound, Display, Setup): turn
@@ -57,7 +58,7 @@ enum Id : uint8_t {
   I_BASS, I_BASSF, I_TREBLE, I_BALANCE, I_STEREO, I_SPEAKER, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
   I_RPLAY, I_RSAVE, I_RREMOVE, I_RTOP, I_RGENRE, I_TOVPX, I_SLEEP,
   I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_LOGOS, I_STANDBY, I_RESTART,
-  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE
+  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE, I_MFIND, I_MPODS
 };
 
 struct MItem {
@@ -107,6 +108,7 @@ struct Menu {
   int wheel = 3;              // 'A'
   float wheelPos = 3;
   uint32_t queryAt = 0;       // last letter (search a moment later), 0 = nothing new
+  bool wheelMusic = false;    // the wheel searches the music (OK searches), not the stations
   SemaphoreHandle_t lock = nullptr;
 };
 static Menu menu;
@@ -148,6 +150,7 @@ static void sleepText(char *v, size_t n) {
 
 static void alarmStationText(const AlarmSet &a, char *v, size_t n) {
   if (a.station == AlarmBeep) snprintf(v, n, "Beep");
+  else if (a.station == AlarmMusic) snprintf(v, n, "Music");
   else if (a.station >= 0 && a.station < radio.favCount) snprintf(v, n, "%s", radio.favs[a.station].name);
   else snprintf(v, n, "Last station");
 }
@@ -224,12 +227,13 @@ static void build(uint8_t s) {
 
     // ---- the music library ----
     case S_MUSIC: {
-      if (!music.ready()) {
+      if (!music.ready() && !music.inPods()) {
         g_title = "Music";
         if (music.searching) { add(K_TEXT, I_NONE, "Searching ..."); break; }
         for (int i = 0; i < music.foundCount; i++) add(K_ACTION, I_MSERVER, music.found[i].name, "", 0, i);
         if (!music.foundCount) add(K_TEXT, I_NONE, music.error[0] ? music.error : "No server yet");
         add(K_ACTION, I_MSEARCH, "Search servers");
+        if (music.feedCount) add(K_ACTION, I_MPODS, "Podcasts");
         break;
       }
       g_title = music.listTitle;
@@ -265,7 +269,9 @@ static void build(uint8_t s) {
         add(K_ACTION, I_MMORE, "Next page", v);
       }
       if (!music.count) add(K_TEXT, I_NONE, music.error[0] ? music.error : "Empty");
-      if (music.depth == 0) {
+      if (music.depth == 0 && !music.inPods()) {
+        add(K_ACTION, I_MFIND, "Search");
+        if (music.feedCount) add(K_ACTION, I_MPODS, "Podcasts");
         add(K_TOGGLE, I_MSHUFFLE, "Shuffle", onOff(music.shuffle));
         add(K_ACTION, I_MSEARCH, "Server", music.serverName);
       }
@@ -459,6 +465,7 @@ static void enter(uint8_t screen, int index = -1) {
     menu.stackSel[menu.depth] = menu.sel;
     menu.depth++;
   }
+  if (screen == S_RSEARCH) menu.wheelMusic = menu.screen == S_MUSIC;
   menu.screen = screen;
   menu.sel = menu.top = 0;
   menu.selSince = millis();
@@ -532,9 +539,9 @@ static void adjust(uint8_t id, int d) {
       break;
     case I_A_DAYS: a.days = (uint8_t)(((a.days + d) % 4 + 4) % 4); break;
     case I_A_STATION: {
-      // Beep, last station, then the favorites.
-      int n = radio.favCount + 2, i = a.station + 2;
-      a.station = (int8_t)(((i + d) % n + n) % n - 2);
+      // Music, beep, last station, then the favorites.
+      int n = radio.favCount + 3, i = a.station + 3;
+      a.station = (int8_t)(((i + d) % n + n) % n - 3);
       break;
     }
     case I_A_VOL: a.volume = (uint8_t)constrain(a.volume + d * 5, 5, 100); break;
@@ -650,6 +657,8 @@ static void activate(const MItem &it) {
         case I_MLESS: music.page(-1); break;
         case I_MSEARCH: music.forget(); music.search(); break;
         case I_MSERVER: music.chooseServer(it.index); break;
+        case I_MFIND: enter(S_RSEARCH); break;
+        case I_MPODS: music.openPods(menu.sel); menu.sel = menu.top = 0; break;
         case I_RGENRE: {
           char q[40];
           snprintf(q, sizeof q, "tag:%s", Genres[it.index][1]);
@@ -696,6 +705,16 @@ static void wheelEvent(Ev e, int d) {
       size_t n = strlen(menu.query);
       if (c == WH_OK) {
         if (n < 2) { toast("Two letters at least"); break; }
+        if (menu.wheelMusic) {
+          // Back to the music, where the hits come as a folder (hold goes back to where it was).
+          char words[sizeof menu.query];
+          snprintf(words, sizeof words, "%s", menu.query);
+          for (char *p = words; *p; p++) *p = tolower(*p);
+          back();
+          music.find(words);
+          menu.sel = menu.top = 0;
+          break;
+        }
         if (!foundIsQuery() && !radio.browsing) searchNow();
         enter(S_RFOUND);
       } else if (c == WH_DEL) {
@@ -786,14 +805,28 @@ static void uiEvent(Ev e, int d) {
   } else {
     static uint32_t lastTurn = 0;
     bool isRadio = radio.source == SRC_RADIO, isAir = radio.source == SRC_AIRPLAY;
+    bool pausedTrack = isRadio && radio.music && radio.playing && radio.paused;
+    if (!pausedTrack) g_seekPreview = -1;
     switch (e) {
-      case Ev::Turn: {
-        int step = now - lastTurn < 60 ? 4 : 2;   // faster turns, bigger steps
-        lastTurn = now;
-        setOwnVolume((int)cfg.volume + d * step);
-        if (isAir) airplay.remoteVolume(cfg.volume);   // the phone's slider follows
-        break;
-      }
+      case Ev::Turn:
+        if (pausedTrack) {
+          // Where it goes on: 10 s a detent, a minute when turned fast; a click plays from there.
+          int step = now - lastTurn < 60 ? 60 : 10;
+          lastTurn = now;
+          int32_t p = (g_seekPreview >= 0 ? g_seekPreview : (int32_t)radio.position()) + d * step;
+          int32_t top = radio.durS > 3 ? (int32_t)radio.durS - 3 : 0x7FFFFFFF;
+          g_seekPreview = constrain(p, 0, top);
+          char t[24];
+          snprintf(t, sizeof t, "%s %ld:%02ld", d > 0 ? ">>" : "<<", (long)(g_seekPreview / 60), (long)(g_seekPreview % 60));
+          toast(t);
+          break;
+        } else {
+          int step = now - lastTurn < 60 ? 4 : 2;   // faster turns, bigger steps
+          lastTurn = now;
+          setOwnVolume((int)cfg.volume + d * step);
+          if (isAir) airplay.remoteVolume(cfg.volume);   // the phone's slider follows
+          break;
+        }
       case Ev::Click:
         if (isAir) {
           if (!airplay.active && !airplay.parked) toast("AirPlay ended");
@@ -803,6 +836,10 @@ static void uiEvent(Ev e, int d) {
             airplay.remote("playpause");
             toast(play ? "Play" : "Pause");
           }
+        } else if (pausedTrack && g_seekPreview >= 0) {
+          radio.seek((uint32_t)g_seekPreview);   // goes on from there
+          g_seekPreview = -1;
+          toast("Play");
         } else if (isRadio && radio.music) {
           if (radio.playing) { toast(radio.paused ? "Play" : "Pause"); radio.pause(); }
           else if (music.hasNow) { music.again(); toast("Play"); }
@@ -852,7 +889,8 @@ static void menuLoop() {
   // The time after the lock, and signed: taken before it, a turn while waiting made lastInput newer than
   // "now", the unsigned difference huge, and the menu closed at once (04.12.).
   uint32_t now = millis();
-  if (menu.screen == S_RSEARCH && menu.queryAt && (int32_t)(now - menu.queryAt) > 1200 && !radio.browsing) searchNow();
+  if (menu.screen == S_RSEARCH && !menu.wheelMusic && menu.queryAt && (int32_t)(now - menu.queryAt) > 1200 && !radio.browsing)
+    searchNow();
   int32_t limit = menu.screen == S_RSEARCH || menu.screen == S_RFOUND || menu.screen == S_MUSIC ? 40000 : 15000;
   if ((int32_t)(now - menu.lastInput) > limit) {
     if (menu.editing) commit(g_items[menu.sel].id);
@@ -1037,9 +1075,10 @@ static void drawWheel(U8G2 &g, uint32_t now) {
   g.setFont(u8g2_font_6x10_tf);
   g.drawBox(0, 0, 128, 11);
   g.setDrawColor(0);
-  g.drawStr(2, 9, "Search");
+  g.drawStr(2, 9, menu.wheelMusic ? "Search music" : "Search");
   char hits[16] = "";
-  if (radio.browsing) snprintf(hits, sizeof hits, "...");
+  if (menu.wheelMusic) {}
+  else if (radio.browsing) snprintf(hits, sizeof hits, "...");
   else if (foundIsQuery()) snprintf(hits, sizeof hits, "%d found", radio.foundCount);
   g.drawStr(126 - g.getStrWidth(hits), 9, hits);
   g.setDrawColor(1);
@@ -1088,7 +1127,8 @@ static void drawWheel(U8G2 &g, uint32_t now) {
   // Below: the first hit, or what to do.
   g.setFont(u8g2_font_5x8_tf);
   char line[64];
-  if (radio.browsing) snprintf(line, sizeof line, "searching ...");
+  if (menu.wheelMusic) snprintf(line, sizeof line, strlen(menu.query) < 2 ? "title, artist or album" : "OK = search");
+  else if (radio.browsing) snprintf(line, sizeof line, "searching ...");
   else if (foundIsQuery() && radio.foundCount) snprintf(line, sizeof line, "%s%s", radio.found[0].name, radio.foundCount > 1 ? " ..." : "");
   else if (foundIsQuery()) snprintf(line, sizeof line, "nothing found");
   else if (strlen(menu.query) < 2) snprintf(line, sizeof line, "click = letter, hold = back");
@@ -1106,10 +1146,25 @@ static void drawList(U8G2 &g, uint32_t now) {
   g.setFont(u8g2_font_6x10_tf);
   g.drawBox(0, 0, 128, 11);
   g.setDrawColor(0);
-  g.drawUTF8(2, 9, g_title);
   char pos[12];
   snprintf(pos, sizeof pos, "%d/%d", menu.sel + 1, g_itemCount);
-  g.drawStr(126 - g.getStrWidth(pos), 9, pos);
+  int posX = 126 - g.getStrWidth(pos);
+  g.drawStr(posX, 9, pos);
+  // The title up to 4 px before the position; a long one (a folder's name) ends in "..".
+  char title[72];
+  snprintf(title, sizeof title, "%s", g_title);
+  int room = posX - 4 - 2;
+  if (g.getUTF8Width(title) > room) {
+    int dots = g.getStrWidth("..");
+    size_t n = strlen(title);
+    while (n > 0) {
+      do n--; while (n > 0 && (title[n] & 0xC0) == 0x80);   // whole UTF-8 characters
+      title[n] = 0;
+      if (g.getUTF8Width(title) + dots <= room) break;
+    }
+    strcat(title, "..");
+  }
+  g.drawUTF8(2, 9, title);
   g.setDrawColor(1);
 
   for (int r = 0; r < Rows; r++) {

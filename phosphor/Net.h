@@ -48,11 +48,16 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre
 <fieldset><legend>Music (DLNA)</legend>
 <div id="mnow" class="k">...</div>
 <label>Track <span><button onclick="mc({op:'prev'})">&#9664;&#9664;</button> <button onclick="mc({op:'pause'})">&#9654; / &#10074;&#10074;</button> <button onclick="mc({op:'next'})">&#9654;&#9654;</button></span></label>
+<label>Seek <span><button onclick="mc({op:'seek',d:-60})">-1 min</button> <button onclick="mc({op:'seek',d:-10})">-10 s</button> <button onclick="mc({op:'seek',d:10})">+10 s</button> <button onclick="mc({op:'seek',d:60})">+1 min</button></span></label>
 <label>Shuffle <input type="checkbox" id="mshuf" onchange="mc({op:'shuffle',on:this.checked?1:0})"></label>
+<label>Search <input id="mq" placeholder="title, artist, album" style="flex:1" onkeydown="if(event.key=='Enter')mc({op:'find',q:this.value})"><button onclick="mc({op:'find',q:$('mq').value})">Find</button></label>
 <div id="mlist"></div>
 <label>Server <span id="msrv" class="k" style="flex:1;margin-left:8px"></span><button onclick="mc({op:'search'})">Search</button></label>
 <label>Address <input id="maddr" placeholder="192.168.1.5:8200" style="flex:1"><button onclick="mc({op:'addr',a:$('maddr').value})">Use</button></label>
-<div id="msrvs"></div></fieldset>
+<div id="msrvs"></div>
+<label>Podcasts <span><button onclick="mc({op:'pods'})">Open</button></span></label>
+<div id="mpods"></div>
+<label>Feed <input id="mfeed" placeholder="https://.../feed.xml (RSS)" style="flex:1"><button onclick="mc({op:'padd',u:$('mfeed').value});$('mfeed').value=''">Add</button></label></fieldset>
 <fieldset><legend>Alarm and sleep</legend><div id="alarms"></div>
 <label>Sleep timer <span><span id="slp" class="k"></span> <button onclick="ac({sleep:1})">next step</button></span></label>
 <label>Standby <span><button onclick="ac({standby:1})">On</button> <button onclick="ac({standby:0})">Off</button></span></label></fieldset>
@@ -138,7 +143,8 @@ function fmt(s){return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
 function mshow(m){$('mnow').textContent=m.now?`${m.playing?(m.paused?'paused':'playing'):'stopped'}: ${m.now}${m.dur?'  '+fmt(m.pos)+' / '+fmt(m.dur):''}`:'nothing plays';
 $('msrv').textContent=m.server||'none chosen';$('mshuf').checked=!!m.shuffle;
 $('msrvs').innerHTML=(m.searching?'<div class="k">searching ...</div>':'')+(m.ready?'':m.servers.map((s,i)=>`<label><span>${esc(s)}</span><button onclick="mc({op:'server',i:${i}})">Use</button></label>`).join(''))+(m.error?`<div class="k">${esc(m.error)}</div>`:'');
-if(!m.ready){$('mlist').innerHTML='';return}
+$('mpods').innerHTML=(m.adding?'<div class="k">adding the podcast ...</div>':'')+m.pods.map((p,i)=>`<label><span>${esc(p)}</span><button onclick="if(confirm('Remove this podcast?'))mc({op:'pdel',i:${i}})">Remove</button></label>`).join('');
+if(!m.ready&&!m.pod){$('mlist').innerHTML='';return}
 let h=`<div class="k">${m.path.map(esc).join(' / ')}</div>`;
 if(m.depth)h+=`<label><span><button onclick="mc({op:'up'})">&#8592; up</button> <button onclick="mc({op:'home'})">top</button></span></label>`;
 if(m.loading)h+='<div class="k">loading ...</div>';else{
@@ -154,7 +160,7 @@ function mc(o){fetch('/music',{method:'POST',body:new URLSearchParams(o)}).then(
 const DAYS=['every day','Mon-Fri','Sat-Sun','once'];let aEdit=false;
 function ashow(a){$('slp').textContent=(a.sleep?a.sleep+' min left':'off')+(a.standby?'  (standby)':'')+(a.ringing?'  RINGING':'');
 if(aEdit)return;let h='';a.alarms.forEach((x,i)=>{const t=String(Math.floor(x.min/60)).padStart(2,'0')+':'+String(x.min%60).padStart(2,'0');
-let st=`<option value="-1">last station</option><option value="-2">beep</option>`+a.favs.map((f,j)=>`<option value="${j}">${esc(f)}</option>`).join('');
+let st=`<option value="-1">last station</option><option value="-3">music (the folder played last)</option><option value="-2">beep</option>`+a.favs.map((f,j)=>`<option value="${j}">${esc(f)}</option>`).join('');
 h+=`<label><span><input type="checkbox" id="aon${i}" ${x.on?'checked':''}> Alarm ${i+1}</span><span><input type="time" id="at${i}" value="${t}"> `+
 `<select id="ad${i}">${DAYS.map((d,j)=>`<option value="${j}" ${j==x.days?'selected':''}>${d}</option>`).join('')}</select></span></label>`+
 `<label><span class="k">wakes with</span><span><select id="as${i}">${st}</select> vol <input type="number" id="av${i}" min="5" max="100" value="${x.vol}" style="width:60px"> `+
@@ -411,7 +417,10 @@ struct Net {
     j += '"'; jsonEscape(j, music.listTitle); j += '"';
     j += "],\"depth\":" + String(music.depth) + ",\"loading\":" + String(music.loading ? 1 : 0);
     j += ",\"start\":" + String(music.start) + ",\"total\":" + String(music.total);
-    j += ",\"shuffle\":" + String(music.shuffle ? 1 : 0) + ",\"list\":[";
+    j += ",\"shuffle\":" + String(music.shuffle ? 1 : 0) + ",\"pod\":" + String(music.inPods() ? 1 : 0);
+    j += ",\"adding\":" + String(music.feedAdding ? 1 : 0) + ",\"pods\":[";
+    for (int i = 0; i < music.feedCount; i++) { if (i) j += ','; j += '"'; jsonEscape(j, music.feeds[i].name); j += '"'; }
+    j += "],\"list\":[";
     bool tracks = false;
     if (music.lock) xSemaphoreTake(music.lock, portMAX_DELAY);
     for (int i = 0; i < music.count; i++) {
@@ -431,7 +440,7 @@ struct Net {
     j += "],\"tracks\":" + String(tracks ? 1 : 0) + ",\"now\":\"";
     if (radio.music && radio.source == SRC_RADIO) jsonEscape(j, radio.streamTitle);
     j += "\",\"playing\":" + String(radio.music && radio.playing ? 1 : 0) + ",\"paused\":" + String(radio.paused ? 1 : 0);
-    j += ",\"pos\":" + String(radio.posS) + ",\"dur\":" + String(radio.music ? radio.durS : 0) + "}";
+    j += ",\"pos\":" + String(radio.position()) + ",\"dur\":" + String(radio.music ? radio.durS : 0) + "}";
     return j;
   }
 
@@ -690,7 +699,7 @@ struct Net {
           if (web->hasArg("on")) a.on = web->arg("on").toInt() != 0;
           if (web->hasArg("min")) a.minute = constrain(web->arg("min").toInt(), 0, 1439);
           if (web->hasArg("days")) a.days = constrain(web->arg("days").toInt(), 0, 3);
-          if (web->hasArg("station")) a.station = constrain(web->arg("station").toInt(), -2, radio.favCount - 1);
+          if (web->hasArg("station")) a.station = constrain(web->arg("station").toInt(), -3, radio.favCount - 1);
           if (web->hasArg("vol")) a.volume = constrain(web->arg("vol").toInt(), 5, 100);
           alarmClock.save();
         }
@@ -729,6 +738,11 @@ struct Net {
         else if (op == "prev") music.prev();
         else if (op == "pause") { if (radio.music && radio.playing) radio.pause(); else if (music.hasNow) music.again(); }
         else if (op == "shuffle") music.setShuffle(web->arg("on").toInt() != 0);
+        else if (op == "find") { String w = web->arg("q"); w.trim(); w.toLowerCase(); if (w.length() >= 2) music.find(w.substring(0, 40).c_str()); }
+        else if (op == "seek" && radio.music && radio.playing) radio.seek((uint32_t)max<int32_t>(0, (int32_t)radio.position() + web->arg("d").toInt()));
+        else if (op == "pods") music.openPods(0);
+        else if (op == "padd") music.addFeed(web->arg("u").c_str());
+        else if (op == "pdel") music.removeFeed(i);
         delay(40);   // the music task picks it up (loading, searching)
       }
       web->send(200, "application/json", musicJson());
@@ -737,6 +751,7 @@ struct Net {
       if (web->method() == HTTP_POST) {
         if (web->hasArg("src")) {
           if (web->arg("src") == "v") radio.toVerpixeld();
+          else if (radio.music && music.hasNow) music.again();   // a track: on where it stopped
           else if (radio.url[0]) radio.play(radio.station, radio.url);
           else if (radio.favCount) radio.playFav(0);
           else radio.source = SRC_RADIO;

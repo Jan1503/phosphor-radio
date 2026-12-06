@@ -12,19 +12,29 @@
 //   at its end Radio::watch calls back here and the next track of the queue starts. The queue is the
 //   tracks of the folder the track was chosen in (the next page is fetched when it runs out), in order or
 //   shuffled. The album art goes to the cover picture as AirPlay's does.
+//   Search: the ContentDirectory's Search (title, artist or album contains the words); the hits are a
+//   folder of tracks like any other (id "?words").
+//   Podcasts: RSS feeds (NVS "music"/"pods", name TAB url lines, up to 12) are folders too: "#pod" lists
+//   them, "#pod:N" the episodes of feed N (newest first, from the enclosures), HTTP or HTTPS, redirects
+//   followed. So they play, page, shuffle and resume as the server's tracks do; no server is needed.
+//   Resume: what plays is noted in NVS (the folder, its page, the track's URL, the second; the second every
+//   30 s): after a power cut or a reset the track goes on where it was. After a stop, a click goes on from
+//   there too. The alarm can wake with the folder that played last.
 //   A task of its own (CPU 0) does the network work; the menu and the web page only send it commands.
 #pragma once
+#include <WiFiClientSecure.h>
 
 static const int MusicPage = 40;
-static const int MusicIdLen = 96, MusicTitleLen = 80, MusicTagLen = 48;
+static const int MusicIdLen = 96, MusicTitleLen = 80, MusicTagLen = 48, MusicArtLen = 300;
+static const int FeedMax = 12, FeedUrlLen = 300;
 
 struct MEntry {
   char id[MusicIdLen];
   char title[MusicTitleLen];
   char artist[MusicTagLen];
   char album[MusicTagLen];
-  char url[StUrlLen];        // tracks: the file
-  char art[StUrlLen];        // the album art, if the server has one
+  char url[TrackUrlLen];     // tracks: the file
+  char art[MusicArtLen];     // the album art, if the server has one
   uint32_t durS;
   bool folder;
 };
@@ -32,6 +42,11 @@ struct MEntry {
 struct MServer {
   char name[48];
   char ctl[160];
+};
+
+struct MFeed {
+  char name[48];
+  char url[FeedUrlLen];
 };
 
 struct Music {
@@ -65,31 +80,49 @@ struct Music {
   int qStart = 0, qTotal = 0;
   bool shuffle = false;
   int failures = 0;                 // tracks in a row that would not play: stop after 3
+  char qTitle[48] = "";
   MEntry now;                       // what plays
   volatile bool hasNow = false;
 
+  // Podcasts.
+  MFeed *feeds = nullptr;           // PSRAM, FeedMax
+  volatile int feedCount = 0;
+  volatile bool feedAdding = false;
+  char pendingFeed[FeedUrlLen] = "";
+
+  // Resume (NVS "music"/r*).
+  bool savedOn = false;             // NVS says "playing"
+  uint32_t savedAt = 0, lastPos = 0, resumePos = 0;
+  bool haveLast = false;            // a folder played before (the alarm can play it)
+
   QueueHandle_t cmds = nullptr;
-  enum Op : uint8_t { M_SEARCH, M_BROWSE, M_NEXT, M_PREV, M_PLAY, M_ENDED, M_ADDRESS, M_AGAIN };
+  enum Op : uint8_t { M_SEARCH, M_BROWSE, M_NEXT, M_PREV, M_PLAY, M_ENDED, M_ADDRESS, M_AGAIN, M_RESUME, M_FEEDADD };
   struct Cmd { uint8_t op; int a, b; char s[MusicIdLen]; };
   SemaphoreHandle_t lock = nullptr;
 
   bool ready() const { return ctl[0] != 0; }
+  /** The list shown is the podcasts (or a feed): it needs no server. */
+  bool inPods() const { return !strncmp(listId, "#pod", 4); }
 
   void begin() {
     if (!psramFound()) return;
     list = (MEntry *)heap_caps_calloc(MusicPage, sizeof(MEntry), MALLOC_CAP_SPIRAM);
     q = (MEntry *)heap_caps_calloc(MusicPage, sizeof(MEntry), MALLOC_CAP_SPIRAM);
     found = (MServer *)heap_caps_calloc(8, sizeof(MServer), MALLOC_CAP_SPIRAM);
+    feeds = (MFeed *)heap_caps_calloc(FeedMax, sizeof(MFeed), MALLOC_CAP_SPIRAM);
     lock = xSemaphoreCreateMutex();
     cmds = xQueueCreate(6, sizeof(Cmd));
-    if (!list || !q || !found || !lock || !cmds) return;
+    if (!list || !q || !found || !feeds || !lock || !cmds) return;
+    loadFeeds();
     Preferences p;
     p.begin("music", true);
     snprintf(ctl, sizeof ctl, "%s", p.getString("ctl", "").c_str());
     snprintf(serverName, sizeof serverName, "%s", p.getString("name", "").c_str());
     shuffle = p.getBool("shuf", false);
+    haveLast = p.getString("rId", "").length() > 0;
     p.end();
-    xTaskCreatePinnedToCore([](void *self) { ((Music *)self)->run(); }, "music", 8192, this, 1, nullptr, 0);
+    // 12 KB: HTTPS (a podcast feed) runs in here.
+    xTaskCreatePinnedToCore([](void *self) { ((Music *)self)->run(); }, "music", 12288, this, 1, nullptr, 0);
   }
 
   // ---- commands (menu, web page, radio task) ----
@@ -116,16 +149,19 @@ struct Music {
     snprintf(listTitle, sizeof listTitle, "%s", serverName[0] ? serverName : "Music");
     browse("0", 0);
   }
+  /** Notes the list shown, to come back to it (hold, "up"). */
+  void pushCrumb(int menuSel) {
+    if (depth >= MaxDepth) return;
+    Crumb &c = path[depth++];
+    snprintf(c.id, sizeof c.id, "%s", listId);
+    snprintf(c.title, sizeof c.title, "%s", listTitle);
+    c.start = start;
+    c.sel = max(0, menuSel);
+  }
   /** Opens folder i of the list shown. */
   void open(int i, int menuSel) {
     if (i < 0 || i >= count || !list[i].folder || loading) return;
-    if (depth < MaxDepth) {
-      Crumb &c = path[depth++];
-      snprintf(c.id, sizeof c.id, "%s", listId);
-      snprintf(c.title, sizeof c.title, "%s", listTitle);
-      c.start = start;
-      c.sel = menuSel;
-    }
+    pushCrumb(menuSel);
     snprintf(listTitle, sizeof listTitle, "%s", list[i].title);
     browse(list[i].id, 0);
   }
@@ -152,8 +188,59 @@ struct Music {
   /** All tracks of the folder shown, from the first (or shuffled). */
   void playAll(bool shuffled) { send(M_PLAY, -1, shuffled ? 1 : 0); }
   void next() { send(M_NEXT); }
-  /** The track that played, once more (after a stop). */
+  /** The track that played, on from where it stopped (from its start if it had ended). */
   void again() { send(M_AGAIN); }
+  /** Searches the server: tracks whose title, artist or album contain the words; a folder below this one. */
+  void find(const char *words) {
+    if (!ready() || loading || !words[0]) return;
+    pushCrumb(-1);
+    snprintf(listTitle, sizeof listTitle, "\"%s\"", words);
+    char id[MusicIdLen];
+    snprintf(id, sizeof id, "?%s", words);
+    browse(id, 0);
+  }
+  /** The podcasts (below the server's top folder, or on their own without a server). */
+  void openPods(int menuSel) {
+    if (loading) return;
+    if (ready() && !inPods()) pushCrumb(menuSel);
+    else if (!ready()) depth = 0;
+    snprintf(listTitle, sizeof listTitle, "Podcasts");
+    browse("#pod", 0);
+  }
+  /** A feed by its URL: fetched once for its name, then kept. */
+  void addFeed(const char *u) {
+    if (feedAdding || !u[0]) return;
+    snprintf(pendingFeed, sizeof pendingFeed, "%s", u);
+    feedAdding = true;
+    send(M_FEEDADD);
+  }
+  void removeFeed(int i) {
+    if (i < 0 || i >= feedCount) return;
+    memmove(&feeds[i], &feeds[i + 1], (feedCount - i - 1) * sizeof(MFeed));
+    feedCount--;
+    saveFeeds();
+    if (!strcmp(listId, "#pod")) browse("#pod", 0);
+  }
+  /** At the start: the track that played when the board went off goes on. false: nothing to resume. */
+  bool resumeAtStart() {
+    if (!cmds) return false;
+    Preferences p;
+    p.begin("music", true);
+    bool on = p.getUChar("rOn", 0) != 0;
+    p.end();
+    if (!on) return false;
+    // After a crash the track may be the cause: not again (Radio::resume does the same for a station).
+    esp_reset_reason_t why = esp_reset_reason();
+    if (why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT) return true;
+    send(M_RESUME, 0);
+    return true;
+  }
+  /** The alarm: the folder that played last, from its start (shuffled if shuffle is on). */
+  bool alarmPlay() {
+    if (!cmds || !haveLast) return false;
+    send(M_RESUME, 1);
+    return true;
+  }
   /** Forgets the server (the menu then searches again). */
   void forget() {
     ctl[0] = 0; serverName[0] = 0; count = 0; depth = 0; foundCount = 0;
@@ -177,7 +264,7 @@ struct Music {
   void run() {
     for (;;) {
       Cmd c;
-      if (xQueueReceive(cmds, &c, portMAX_DELAY) != pdTRUE) continue;
+      if (xQueueReceive(cmds, &c, pdMS_TO_TICKS(1000)) != pdTRUE) { tick(); continue; }
       switch (c.op) {
         case M_SEARCH: doSearch(); searching = false; break;
         case M_ADDRESS: doAddress(c.s); searching = false; break;
@@ -186,8 +273,13 @@ struct Music {
         case M_NEXT: step(1, false); break;
         case M_PREV: step(-1, false); break;
         case M_ENDED: step(1, true); break;
-        case M_AGAIN: if (hasNow) startTrack(); break;
+        case M_AGAIN:
+          if (hasNow) startTrack(resumePos + 5 < now.durS || !now.durS ? resumePos : 0);
+          break;
+        case M_RESUME: doResume(c.a != 0); break;
+        case M_FEEDADD: doAddFeed(); feedAdding = false; break;
       }
+      tick();
       if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
     }
   }
@@ -286,30 +378,61 @@ struct Music {
     return true;
   }
 
-  /** GET (body null) or SOAP POST; the answer whole, in PSRAM, 0-terminated; the caller frees it. */
-  char *fetch(const char *url, const char *body, size_t &len) {
-    WiFiClient client;
-    HTTPClient http;
-    http.setTimeout(8000);
-    http.setConnectTimeout(4000);
-    http.useHTTP10(true);
-    http.setUserAgent("phosphor/" FW_VERSION " UPnP/1.0");
-    if (!http.begin(client, url)) { snprintf(error, sizeof error, "bad address"); return nullptr; }
-    int code;
-    if (body) {
-      http.addHeader("Content-Type", "text/xml; charset=\"utf-8\"");
-      http.addHeader("SOAPAction", "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"");
-      code = http.POST((uint8_t *)body, strlen(body));
-    } else {
-      code = http.GET();
+  /**
+   * GET (body null) or SOAP POST (action: Browse, Search); the answer whole, in PSRAM, 0-terminated (at
+   * most max bytes: a longer one is cut); the caller frees it. A GET follows redirects, also from HTTP to
+   * HTTPS (a feed): HTTPClient alone would keep the first connection's kind.
+   */
+  char *fetch(const char *url, const char *body, size_t &len, const char *action = "Browse", size_t Max = 512 * 1024) {
+    String u = url;
+    for (int hop = 0; hop < 6; hop++) {
+      bool tls = u.startsWith("https://");
+      if (tls && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 24000) { snprintf(error, sizeof error, "too little memory for HTTPS"); return nullptr; }
+      WiFiClient plain;
+      WiFiClientSecure secure;
+      if (tls) secure.setInsecure();   // public feeds: nothing to protect, and no certificate store here
+      HTTPClient http;
+      http.setTimeout(8000);
+      http.setConnectTimeout(5000);
+      http.useHTTP10(true);
+      http.setUserAgent(body ? "phosphor/" FW_VERSION " UPnP/1.0" : "phosphor/" FW_VERSION);
+      if (!http.begin(tls ? (WiFiClient &)secure : plain, u)) { snprintf(error, sizeof error, "bad address"); return nullptr; }
+      int code;
+      if (body) {
+        http.addHeader("Content-Type", "text/xml; charset=\"utf-8\"");
+        char sa[80];
+        snprintf(sa, sizeof sa, "\"urn:schemas-upnp-org:service:ContentDirectory:1#%s\"", action);
+        http.addHeader("SOAPAction", sa);
+        code = http.POST((uint8_t *)body, strlen(body));
+      } else {
+        static const char *Keys[] = {"Location"};
+        http.collectHeaders(Keys, 1);
+        code = http.GET();
+      }
+      if (!body && (code == 301 || code == 302 || code == 303 || code == 307 || code == 308)) {
+        String loc = http.header("Location");
+        http.end();
+        if (!loc.length()) break;
+        if (loc.startsWith("/")) {
+          int slash = u.indexOf('/', u.indexOf("//") + 2);
+          loc = (slash > 0 ? u.substring(0, slash) : u) + loc;
+        }
+        u = loc;
+        continue;
+      }
+      if (code != 200) {
+        snprintf(error, sizeof error, code < 0 ? "server not reachable" : "server says %d", code);
+        http.end();
+        return nullptr;
+      }
+      return readBody(http, len, Max);
     }
-    if (code != 200) {
-      snprintf(error, sizeof error, code < 0 ? "server not reachable" : "server says %d", code);
-      http.end();
-      return nullptr;
-    }
-    const size_t Max = 512 * 1024;
-    size_t cap = 64 * 1024;
+    snprintf(error, sizeof error, "too many redirects");
+    return nullptr;
+  }
+
+  char *readBody(HTTPClient &http, size_t &len, size_t Max) {
+    size_t cap = min<size_t>(64 * 1024, Max);
     char *buf = (char *)heap_caps_malloc(cap + 1, MALLOC_CAP_SPIRAM);
     len = 0;
     WiFiClient *s = http.getStreamPtr();
@@ -317,6 +440,7 @@ struct Music {
     while (buf && (http.connected() || s->available()) && millis() - last < 8000) {
       int a = s->available();
       if (a <= 0) { delay(5); continue; }
+      if (len >= Max) break;
       if (len + a > cap) {
         if (cap >= Max) break;
         cap = min(Max, cap * 2);
@@ -346,6 +470,13 @@ struct Music {
         const char *gt = strchr(p, '>');
         if (!gt || (end && gt >= end)) return "";
         if (gt[-1] == '/') return "";                   // <tag/>
+        if (!strncmp(gt + 1, "<![CDATA[", 9)) {           // as it is, up to "]]>"
+          const char *e = strstr(gt + 10, "]]>");
+          if (!e || (end && e > end)) return "";
+          String t = String(gt + 10).substring(0, e - gt - 10);
+          t.trim();
+          return t;
+        }
         const char *close = strstr(gt + 1, "</");
         if (!close || (end && close > end)) return "";
         return unescape(String(gt + 1).substring(0, close - gt - 1));
@@ -357,12 +488,15 @@ struct Music {
   /** An attribute of the element starting at p: name="value". */
   static String attr(const char *p, const char *name) {
     const char *gt = strchr(p, '>');
-    String n = String(" ") + name + "=\"";
-    const char *a = strstr(p, n.c_str());
-    if (!a || (gt && a > gt)) return "";
-    a += n.length();
-    const char *e = strchr(a, '"');
-    return e ? unescape(String(a).substring(0, e - a)) : "";
+    for (char quote : {'"', '\''}) {
+      String n = String(" ") + name + "=" + quote;
+      const char *a = strstr(p, n.c_str());
+      if (!a || (gt && a > gt)) continue;
+      a += n.length();
+      const char *e = strchr(a, quote);
+      return e ? unescape(String(a).substring(0, e - a)) : "";
+    }
+    return "";
   }
   static String unescape(const String &s) {
     if (s.indexOf('&') < 0) return s;
@@ -399,17 +533,38 @@ struct Music {
     }
     return o;
   }
-  /** "H:MM:SS.mmm" -> seconds. */
+  /** "H:MM:SS.mmm", "MM:SS" or seconds -> seconds. */
   static uint32_t hms(const String &d) {
     int h = 0, m = 0, s = 0;
-    if (sscanf(d.c_str(), "%d:%d:%d", &h, &m, &s) == 3) return h * 3600 + m * 60 + s;
+    int n = sscanf(d.c_str(), "%d:%d:%d", &h, &m, &s);
+    if (n == 3) return h * 3600 + m * 60 + s;
+    if (n == 2) return h * 60 + m;
+    if (n == 1) return h;
     return 0;
   }
 
   /** Browse: one page of a folder into out (at most max entries); -1 on failure, else the count. */
   int browseInto(const char *id, int from, MEntry *out, int max, int &totalOut) {
+    if (!strcmp(id, "#pod")) return feedList(from, out, max, totalOut);
+    if (!strncmp(id, "#pod:", 5)) return episodes(atoi(id + 5), from, out, max, totalOut);
     if (!ready()) { snprintf(error, sizeof error, "no server chosen"); return -1; }
-    char body[900];
+    char body[1100];
+    if (id[0] == '?') {
+      // Search: audio tracks whose title, artist or album contain the words (quotes would end the string).
+      String w = id + 1;
+      w.replace("\"", "");
+      w.replace("\\", "");
+      String crit = "upnp:class derivedfrom \"object.item.audioItem\" and (dc:title contains \"" + w +
+                    "\" or upnp:artist contains \"" + w + "\" or upnp:album contains \"" + w + "\")";
+      snprintf(body, sizeof body,
+               "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
+               "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:Search "
+               "xmlns:u=\"urn:schemas-upnp-org:service:ContentDirectory:1\"><ContainerID>0</ContainerID>"
+               "<SearchCriteria>%s</SearchCriteria><Filter>*</Filter><StartingIndex>%d</StartingIndex>"
+               "<RequestedCount>%d</RequestedCount><SortCriteria></SortCriteria></u:Search></s:Body></s:Envelope>",
+               xmlEscape(crit.c_str()).c_str(), from, max);
+      return parseDidl(body, "Search", out, max, totalOut);
+    }
     snprintf(body, sizeof body,
              "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
              "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:Browse "
@@ -417,8 +572,13 @@ struct Music {
              "<BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>%d</StartingIndex>"
              "<RequestedCount>%d</RequestedCount><SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>",
              xmlEscape(id).c_str(), from, max);
+    return parseDidl(body, "Browse", out, max, totalOut);
+  }
+
+  /** Sends a SOAP request, reads the DIDL-Lite answer into out. */
+  int parseDidl(const char *body, const char *action, MEntry *out, int max, int &totalOut) {
     size_t len = 0;
-    char *x = fetch(ctl, body, len);
+    char *x = fetch(ctl, body, len, action);
     if (!x) return -1;
     totalOut = tag(x, "TotalMatches").toInt();
     // The DIDL-Lite document, escaped once more inside <Result>.
@@ -455,7 +615,7 @@ struct Music {
             if (gt && cl && cl < end) {
               String u = unescape(String(gt + 1).substring(0, cl - gt - 1));
               u.trim();
-              if (u.length() < StUrlLen) {
+              if (u.length() < TrackUrlLen) {
                 snprintf(e.url, sizeof e.url, "%s", u.c_str());
                 e.durS = hms(attr(r, "duration"));
                 break;
@@ -466,9 +626,129 @@ struct Music {
         }
         if (!e.url[0]) { p = end; continue; }   // nothing we can play (a picture, a video, a URL too long)
       }
-      if (e.id[0]) n++;
+      // A search finds a track once in every view of the server (folders, artist, album): once is enough.
+      bool dup = false;
+      for (int k = 0; k < n && !folder; k++) if (!out[k].folder && !strcmp(out[k].url, e.url)) dup = true;
+      if (e.id[0] && !dup) n++;
       p = end;
     }
+    return n;
+  }
+
+  // ---- podcasts ----
+
+  void loadFeeds() {
+    feedCount = 0;
+    Preferences p;
+    p.begin("music", true);
+    String text = p.getString("pods", "");
+    p.end();
+    int at = 0;
+    while (at < (int)text.length() && feedCount < FeedMax) {
+      int nl = text.indexOf('\n', at);
+      if (nl < 0) nl = text.length();
+      String line = text.substring(at, nl);
+      at = nl + 1;
+      int tab = line.indexOf('\t');
+      if (tab <= 0) continue;
+      snprintf(feeds[feedCount].name, sizeof feeds[0].name, "%s", line.substring(0, tab).c_str());
+      snprintf(feeds[feedCount].url, sizeof feeds[0].url, "%s", line.substring(tab + 1).c_str());
+      feedCount++;
+    }
+  }
+  void saveFeeds() {
+    String text;
+    for (int i = 0; i < feedCount; i++) { text += feeds[i].name; text += '\t'; text += feeds[i].url; text += '\n'; }
+    Preferences p;
+    p.begin("music", false);
+    p.putString("pods", text);
+    p.end();
+  }
+
+  void doAddFeed() {
+    error[0] = 0;
+    String u = pendingFeed;
+    u.trim();
+    if (!u.startsWith("http")) u = "https://" + u;
+    if (feedCount >= FeedMax) { snprintf(error, sizeof error, "%d podcasts at most", FeedMax); return; }
+    if (u.length() >= FeedUrlLen) { snprintf(error, sizeof error, "feed URL too long"); return; }
+    for (int i = 0; i < feedCount; i++) if (u == feeds[i].url) { snprintf(error, sizeof error, "already there"); return; }
+    size_t len = 0;
+    char *x = fetch(u.c_str(), nullptr, len, "", 96 * 1024);   // the name is at the top
+    if (!x) return;
+    if (!strstr(x, "<rss") && !strstr(x, "<channel")) { free(x); snprintf(error, sizeof error, "not a podcast feed"); return; }
+    String name = tag(x, "title");
+    free(x);
+    for (char &c : name) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+    MFeed &f = feeds[feedCount];
+    snprintf(f.name, sizeof f.name, "%s", name.length() ? name.c_str() : "Podcast");
+    snprintf(f.url, sizeof f.url, "%s", u.c_str());
+    feedCount++;
+    saveFeeds();
+    Serial.printf("[music] podcast %s: %s\n", f.name, f.url);
+    toast(f.name);
+    if (!strcmp(listId, "#pod")) doBrowse("#pod", 0);
+  }
+
+  int feedList(int from, MEntry *out, int max, int &totalOut) {
+    int n = 0;
+    for (int i = from; i < feedCount && n < max; i++, n++) {
+      MEntry &e = out[n];
+      memset(&e, 0, sizeof e);
+      e.folder = true;
+      snprintf(e.id, sizeof e.id, "#pod:%d", i);
+      snprintf(e.title, sizeof e.title, "%s", feeds[i].name);
+    }
+    totalOut = feedCount;
+    if (!feedCount) snprintf(error, sizeof error, "no podcasts yet (web page)");
+    return n;
+  }
+
+  /** The episodes of feed fi with an audio enclosure, newest first as the feed has them. */
+  int episodes(int fi, int from, MEntry *out, int max, int &totalOut) {
+    if (fi < 0 || fi >= feedCount) { snprintf(error, sizeof error, "no such podcast"); return -1; }
+    size_t len = 0;
+    char *x = fetch(feeds[fi].url, nullptr, len, "", 1536 * 1024);   // a feed with years of episodes is big
+    if (!x) return -1;
+    const char *first = strstr(x, "<item");
+    // The show's picture: <itunes:image href> or <image><url> before the first episode.
+    String chArt;
+    const char *im = strstr(x, "<itunes:image");
+    if (im && (!first || im < first)) chArt = attr(im, "href");
+    if (!chArt.length()) {
+      const char *ib = strstr(x, "<image>");
+      if (ib && (!first || ib < first)) chArt = tag(ib, "url", first);
+    }
+    int idx = 0, n = 0;
+    for (const char *p = first; p;) {
+      const char *end = strstr(p, "</item>");
+      if (!end) break;
+      const char *enc = strstr(p, "<enclosure");
+      if (enc && enc < end) {
+        String u = attr(enc, "url"), type = attr(enc, "type");
+        u.trim();
+        if (u.length() && u.length() < TrackUrlLen && type.indexOf("video") < 0) {
+          if (idx >= from && n < max) {
+            MEntry &e = out[n++];
+            memset(&e, 0, sizeof e);
+            snprintf(e.id, sizeof e.id, "#ep:%d:%d", fi, idx);
+            snprintf(e.title, sizeof e.title, "%s", tag(p, "title", end).c_str());
+            snprintf(e.album, sizeof e.album, "%s", feeds[fi].name);   // the show, where the station's name goes
+            snprintf(e.url, sizeof e.url, "%s", u.c_str());
+            const char *ii = strstr(p, "<itunes:image");
+            String art = ii && ii < end ? attr(ii, "href") : "";
+            if (!art.length()) art = chArt;
+            if (art.length() < MusicArtLen) snprintf(e.art, sizeof e.art, "%s", art.c_str());
+            e.durS = hms(tag(p, "duration", end));
+          }
+          idx++;
+        }
+      }
+      p = strstr(end, "<item");
+    }
+    free(x);
+    totalOut = idx;
+    Serial.printf("[music] podcast %s: %d episodes\n", feeds[fi].name, idx);
     return n;
   }
 
@@ -505,6 +785,7 @@ struct Music {
       q[qCount++] = list[k];
     }
     snprintf(qId, sizeof qId, "%s", listId);
+    snprintf(qTitle, sizeof qTitle, "%s", listTitle);
     qStart = start;
     qTotal = total;
     xSemaphoreGive(lock);
@@ -526,19 +807,25 @@ struct Music {
     return 0;
   }
 
-  void startTrack() {
+  void startTrack(uint32_t from = 0) {
     if (qPos < 0 || qPos >= qCount) return;
     now = q[order[qPos]];
     hasNow = true;
     char t[128];
     if (now.artist[0]) snprintf(t, sizeof t, "%s - %s", now.artist, now.title);
     else snprintf(t, sizeof t, "%s", now.title);
-    radio.playTrack(now.album[0] ? now.album : listTitle, now.url, t, now.durS);
+    radio.playTrack(now.album[0] ? now.album : qTitle, now.url, t, now.durS, from);
+    lastPos = from;
+    resumePos = 0;
+    saveState(true, from, true);
     songs.add(t, "Music");
     // The album art as the cover (the decoder in Pictures; a missing one leaves the note symbol).
     pictures.clearCover();
 #if HAS_RADIO
     if (now.art[0]) {
+      // Once the track plays: a podcast and its picture both on HTTPS, two TLS handshakes at once, left the
+      // track without internal RAM and it would not start (06.12.).
+      for (int i = 0; i < 80 && radio.playing && radio.music && !audio.live; i++) delay(100);
       size_t len = 0;
       uint8_t *data = pictures.download(String(now.art), len);
       if (data) pictures.setCover(data, len);
@@ -580,6 +867,78 @@ struct Music {
     }
     qPos = p;
     startTrack();
+  }
+
+  // ---- resume ----
+
+  /** Notes what plays (all: the folder and the track too, else only on/off and the second). */
+  void saveState(bool on, uint32_t pos, bool all = false) {
+    Preferences p;
+    p.begin("music", false);
+    if (all) {
+      p.putString("rId", qId);
+      p.putInt("rSt", qStart);
+      p.putString("rUrl", now.url);
+      p.putString("rTtl", qTitle);
+      haveLast = true;
+    }
+    p.putUChar("rOn", on ? 1 : 0);
+    p.putUInt("rPos", pos);
+    p.end();
+    savedOn = on;
+    savedAt = millis();
+  }
+
+  /** Every second: the second that plays to NVS every 30 s; a stop or a pause noted at once. */
+  void tick() {
+    if (!hasNow || g_updateAt) return;   // an update stops the radio: it plays again after the restart
+    bool active = radio.music && radio.playing && !radio.paused && radio.source == SRC_RADIO && !strcmp(radio.url, now.url);
+    if (active) {
+      if (radio.skipTo < 0) lastPos = radio.posS;
+      if (!savedOn || millis() - savedAt > 30000) saveState(true, lastPos);
+    } else if (savedOn && !(radio.music && radio.playing && radio.source == SRC_RADIO && !radio.paused)) {
+      resumePos = lastPos;
+      saveState(false, lastPos);
+    }
+  }
+
+  /** The folder that played last, from NVS: its track at its second, or (alarm) the folder from its start. */
+  void doResume(bool fromStart) {
+    Preferences p;
+    p.begin("music", true);
+    String id = p.getString("rId", ""), u = p.getString("rUrl", ""), title = p.getString("rTtl", "");
+    int st = p.getInt("rSt", 0);
+    uint32_t pos = p.getUInt("rPos", 0);
+    p.end();
+    if (!id.length()) return;
+    for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(500);   // at the start Wi-Fi comes later
+    if (fromStart) st = 0;
+    MEntry *tmp = (MEntry *)heap_caps_malloc(sizeof(MEntry) * MusicPage, MALLOC_CAP_SPIRAM);
+    if (!tmp) return;
+    int tot = 0, n = -1;
+    for (int tries = 0; tries < 3 && n < 0; tries++) {   // the NAS may still wake up
+      n = browseInto(id.c_str(), st, tmp, MusicPage, tot);
+      if (n < 0) delay(3000);
+    }
+    if (n <= 0) { free(tmp); Serial.printf("[music] resume: %s not there (%s)\n", id.c_str(), error); return; }
+    qCount = 0;
+    int first = -1;
+    for (int k = 0; k < n; k++) {
+      if (tmp[k].folder) continue;
+      if (!fromStart && u == tmp[k].url) first = qCount;
+      q[qCount++] = tmp[k];
+    }
+    free(tmp);
+    if (!qCount) return;
+    snprintf(qId, sizeof qId, "%s", id.c_str());
+    snprintf(qTitle, sizeof qTitle, "%s", title.c_str());
+    qStart = st;
+    qTotal = tot;
+    failures = 0;
+    if (!fromStart && first < 0) pos = 0;   // the track is gone: the folder from its start
+    qPos = makeOrder(fromStart ? -1 : first);
+    Serial.printf("[music] resume %s track %d at %lu s\n", qTitle, first, (unsigned long)(fromStart ? 0 : pos));
+    startTrack(fromStart ? 0 : pos);
   }
 
   /** Called by the radio task when a track has ended (or did not start). */

@@ -305,9 +305,13 @@ struct Vfd {
     }
     uint32_t pos = positionMs() / 1000, dur = host.durMs / 1000;
     if (isTrack) {
-      pos = radio.posS;
+      // Paused and turned: where it will go on; seeking: where it goes.
+      pos = radio.paused && g_seekPreview >= 0 ? (uint32_t)g_seekPreview : radio.position();
       dur = radio.durS;
-      const char *st = !radio.playing ? "stopped" : radio.paused ? "paused" : !audio.live ? "loading..." : nullptr;
+      const char *st = !radio.playing ? "stopped"
+                       : radio.paused ? (g_seekPreview >= 0 ? nullptr : "paused")
+                       : radio.skipTo >= 0 ? nullptr
+                       : !audio.live ? "loading..." : nullptr;
       if (st) {
         g.drawStr(x0, 32, st);
         return drawPlayingRest(now);
@@ -656,10 +660,9 @@ static Vfd vfd;
 extern bool g_apMode;
 extern char g_apName[];
 
-// A firmware update is being written (set by each piece of the upload; 10 s without one = over). The
-// flash erases then hold up the cache again and again: a frame (fonts come from flash) took more than the
-// watchdog's 5 s and the board restarted in the middle of the upload. So the display stands still then.
-volatile uint32_t g_updateAt = 0;
+// g_updateAt (Radio.h): a firmware update is being written. The flash erases then hold up the cache again
+// and again: a frame (fonts come from flash) took more than the watchdog's 5 s and the board restarted in
+// the middle of the upload. So the display stands still then.
 
 void Vfd::task(void *) {
   uint32_t repairAt = 0;

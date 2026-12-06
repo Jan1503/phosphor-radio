@@ -1,12 +1,13 @@
 // The board's own alarm clock, sleep timer and standby (no verpixeld needed; the time comes from NTP).
 //
 //   Two alarms: time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (the station that played last,
-//   a favorite, or a beep), volume. The sound fades in over 60 s and the display gets brighter with it.
+//   a favorite, the music folder that played last, or a beep), volume. The sound fades in over 60 s and the display gets brighter with it.
 //   While it rings: click = snooze 9 minutes, hold = alarm off (the radio keeps playing), turn = volume
 //   (and the alarm counts as heard). Unheard, it stops after 60 minutes and the board goes to standby.
 //   If the station does not play within 20 s (no Wi-Fi, station gone) it beeps instead: an alarm must ring.
 //
-//   Sleep timer: off, 15, 30, 60, 90 minutes; at the end the sound fades out over 30 s, then standby.
+//   Sleep timer: off, 15, 30, 60, 90 minutes; over its last 5 minutes the sound fades out, slowly, then
+//   standby (a track stops where it was and goes on from there).
 //
 //   Standby (hold the knob 3 s, or the sleep timer, or "Standby" in Setup): the radio stops, the output is
 //   muted (the amp and the line out go quiet), the display shows a dim clock with the date and the next
@@ -14,7 +15,7 @@
 #pragma once
 
 static const int AlarmCount = 2;
-static const int8_t AlarmLast = -1, AlarmBeep = -2;   // station: the last one, or a beep
+static const int8_t AlarmLast = -1, AlarmBeep = -2, AlarmMusic = -3;   // the last station, a beep, the last music
 enum AlarmDays : uint8_t { D_EVERY = 0, D_WEEKDAYS = 1, D_WEEKEND = 2, D_ONCE = 3 };
 static const char *const DayNames[4] = {"Every day", "Mon-Fri", "Sat-Sun", "Once"};
 
@@ -22,7 +23,7 @@ struct AlarmSet {
   bool on = false;
   uint16_t minute = 7 * 60;   // minute of the day
   uint8_t days = D_WEEKDAYS;
-  int8_t station = AlarmLast; // favorite index, AlarmLast or AlarmBeep
+  int8_t station = AlarmLast; // favorite index, AlarmLast, AlarmBeep or AlarmMusic
   uint8_t volume = 35;
 };
 
@@ -113,7 +114,8 @@ struct AlarmClock {
   void wake() {
     if (!g_standby) return;
     g_standby = false;
-    if (radioWasPlaying && radio.url[0]) radio.play(radio.station, radio.url);
+    if (radioWasPlaying && radio.music && music.hasNow) music.again();   // on where it stopped
+    else if (radioWasPlaying && radio.url[0]) radio.play(radio.station, radio.url);
     radioWasPlaying = false;
     Serial.println("[standby] off");
   }
@@ -149,7 +151,8 @@ struct AlarmClock {
     g_volOverride = 0;
     if (!beeping) {
       if (a.station >= 0 && a.station < radio.favCount) radio.playFav(a.station);
-      else if (radio.url[0]) radio.play(radio.station, radio.url);
+      else if (a.station == AlarmMusic && music.alarmPlay()) {}
+      else if (radio.playLastStation()) {}
       else if (radio.favCount) radio.playFav(0);
       else beeping = true;
     }
@@ -241,15 +244,17 @@ struct AlarmClock {
       }
     }
 
-    // Sleep timer: fade out over the last 30 s, then standby.
+    // Sleep timer: fade out over the last 5 minutes (the volume steps are already a curve of the ear),
+    // then standby.
     if (sleepEnd && !g_standby) {
+      static const int32_t Fade = 5 * 60000;
       int32_t left = (int32_t)(sleepEnd - now);
       if (left <= 0) {
         enterStandby();
         toast("Good night");
-      } else if (left < 30000) {
+      } else if (left < Fade) {
         fadingOut = true;
-        g_volOverride = (int16_t)(cfg.volume * left / 30000);
+        g_volOverride = (int16_t)((cfg.volume * (int64_t)left + Fade - 1) / Fade);
       }
     }
   }

@@ -79,6 +79,7 @@ shows the address while verpixeld has not been seen.
 | click | play / pause (radio: stop / play); during an animation it only ends the animation |
 | double click | mute on/off |
 | press + turn | next / previous (radio: next / previous favorite; music: next / previous track) |
+| turn, a track paused | where it goes on: 10 s a detent, 1 min when turned quickly (shown on the bar); click = play from there |
 | hold 0.6 s | menu |
 | hold 3 s | standby |
 
@@ -90,9 +91,9 @@ in place: click, turn, click again. The menu closes after 15 s (search: 40 s).
 | Menu | What is in it |
 |---|---|
 | Radio (N16R8) | play/stop, Stations (favorites), Recent (the last 10), Search (letter wheel), Top Germany, Genres, Songs (the last 40 titles with the time, radio and AirPlay), save/remove the station, sleep timer |
-| Music (N16R8) | the folders of a DLNA media server: open, play, play all, shuffle (see "Music from the network") |
+| Music (N16R8) | the folders of a DLNA media server: open, play, play all, shuffle, Search (letter wheel), Podcasts (see "Music from the network") |
 | verpixeld | verpixeld's favorites and radio lists, wall (layouts, on/off, visualizer, brightness), its sleep timer and alarm, playback (shuffle, repeat, remember song) |
-| Alarm | the board's two alarms: on/off, time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (last station, a favorite, a beep), volume, "Try it now" |
+| Alarm | the board's two alarms: on/off, time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (last station, a favorite, Music: the folder that played last, a beep), volume, "Try it now" |
 | Sound | bass (a bell at 80-250 Hz, "Bass at") and treble (shelf at 4 kHz), ±6 dB (a limiter at the output keeps a boost from clipping), balance, stereo/mono, speaker on/off (off = line out only), test tone left/right |
 | Display | brightness, view (7, see below; never changes by itself), animation (off or one of the scenes), animation after (1-30 min without the knob while something plays), animations change (off, 1, 5, 15, 30 min), idle picture (clock, stars or the scenes in turn), darker at night, station logos (N16R8, off by default) |
 | Setup | standby, IP, Wi-Fi, buffer, verpixeld seen, firmware, restart |
@@ -104,7 +105,9 @@ shows the first hit under the wheel; OK opens the list of stations found.
 **Alarm (board's own, from NTP):** the sound fades in over 60 s and the display gets brighter with it.
 While it rings: click = snooze 9 min, hold = off (the radio keeps playing), turn = volume. If the station
 gives no sound within 20 s (no Wi-Fi, station gone) it beeps instead. Unheard, it stops after an hour.
-**Sleep timer:** off, 15, 30, 60, 90 min; the last 30 s fade out, then standby. **Standby** (hold 3 s,
+With "Music" it plays the folder (album, podcast, search) that played last from its start, shuffled if
+shuffle is on. **Sleep timer:** off, 15, 30, 60, 90 min; over its last 5 minutes the sound fades out
+slowly, then standby (a track stops where it was: a click in the morning goes on from there). **Standby** (hold 3 s,
 the sleep timer, Setup): the radio stops, amp and line out are muted, the display shows a dim clock with
 the date and the next alarm, the group moving to a new place every 2 minutes. A click wakes it; the
 radio plays again if it played before.
@@ -225,12 +228,32 @@ with tracks; "Next page" / "Previous page" for folders of more than 40 entries; 
 top folder. While a track plays: click = pause / go on, press + turn = next / previous track. At the end of
 a folder it stops (in order, the folder's next page plays on).
 
+**Seeking:** pause, turn (10 s a detent, a minute when turned quickly; the bar shows where), click: it
+goes on from there. On the web page: -1 min, -10 s, +10 s, +1 min. MP3, FLAC and WAV jump at once (the
+board asks the server for the file from that byte, HTTP Range); M4A and OGG are decoded up to there, a few
+times faster than they play.
+
+**Goes on where it was:** what plays is noted every 30 s (the folder, the track, the second). After a power
+cut, a reset or an update the track goes on there by itself (not after a crash: then it waits for a click).
+After a stop or standby a click on the main screen goes on where it stopped.
+
+**Search:** "Search" at the top folder opens the letter wheel; OK searches the server for tracks whose
+title, artist or album contain the letters (MiniDLNA: also parts of words). The hits are a folder like any
+other: play, play all, shuffle; hold goes back. On the web page: the search field under "Music".
+
+**Podcasts:** add a podcast's RSS feed on the web page ("Feed", e.g. from the podcast's page or a
+directory like fyyd.de or podcastindex.org); up to 12, HTTP or HTTPS. Menu, Music, "Podcasts" (also
+without a media server): the podcasts, in each the episodes newest first, with the show's picture and the
+length. They play, seek and go on like tracks; the newest first, so "Play all" plays newer to older.
+A feed with years of episodes is read up to 1.5 MB (its newest few hundred).
+
 **What plays:** what the radio's decoder knows: MP3, AAC (also .m4a), FLAC, Ogg Vorbis, Opus, WAV. ALAC and
 WMA do not; a track that will not play is skipped, after three in a row it stops.
 
 `/music` (GET) gives the server, the folder shown and what plays; POST `op=` `search`, `addr&a=host:port`,
 `server&i=`, `home`, `open&i=`, `up`, `page&d=-1|1`, `play&i=`, `all` (`&sh=1` shuffled), `next`, `prev`,
-`pause`, `shuffle&on=0|1`.
+`pause`, `shuffle&on=0|1`, `find&q=words`, `seek&d=±seconds`, `pods` (open the podcasts), `padd&u=feed URL`,
+`pdel&i=`.
 
 ## AirPlay (N16R8 only)
 
@@ -318,7 +341,8 @@ dissolving in. The first use of the knob brings the view back (a click does noth
 
 `GET /screen` returns the picture on the glass as a PBM (128x64), `/view?n=0..12` (GET or POST) sets
 the view (7-12 set the animation), and `/ui?e=turn|click|double|hold|long|pressturn&d=<n>` works the knob, for screenshots and tests.
-`/alarm` (GET) gives alarms, sleep timer and standby; POST `i=<0|1>&on=&min=&days=&station=&vol=`,
+`/alarm` (GET) gives alarms, sleep timer and standby; POST `i=<0|1>&on=&min=&days=&station=&vol=`
+(station: a favorite, -1 last station, -2 beep, -3 music),
 `test=<i>`, `stop=1`, `sleep=1` (next step) or `sleep=<min>`, `standby=0|1`.
 
 **Access point choice:** the board scans all channels and takes the strongest access point (the default
