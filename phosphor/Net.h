@@ -1,4 +1,7 @@
 #include "esp_core_dump.h"
+#include "lwip/sockets.h"
+#include "lwip/tcpip.h"
+#include "lwip/priv/tcp_priv.h"
 // Network: Wi-Fi (station, or a set-up access point), PixTone on UDP 7779, web page and /status on 5000.
 #pragma once
 
@@ -16,6 +19,175 @@ static uint8_t g_lastBssid[6];
 // heap's largest block (the Wi-Fi driver's receive buffers come from there). Answers "when, and why".
 static char g_lossLog[8][112];
 static uint8_t g_lossPos = 0;
+
+// ---- Web self-check ----
+// verpixeld takes port 5000 for the speaker's health: it has to answer always. Once the page went dead
+// while the sound played on and ping answered (no TCP connection taken any more). A task asks the own
+// page every 30 s (10 s after a miss); three misses in a row rebuild the web server. What the stack
+// held at the last miss (sockets, TCP connections by state, internal heap) is kept over a restart.
+RTC_NOINIT_ATTR static char g_webLast[128];
+RTC_NOINIT_ATTR static uint32_t g_webLastMagic;
+static volatile bool g_webRebuild = false;
+static volatile uint16_t g_webFails = 0;
+static volatile uint16_t g_webFixes = 0;
+static volatile uint32_t g_webChecks = 0;
+static uint32_t g_loopMax = 0, g_loopMaxAt = 0;   // ms the main loop stood still at most, and when (s)
+
+struct TcpCount { int est = 0, closeWait = 0, finWait = 0, timeWait = 0, other = 0; };
+struct TcpCountReq { TcpCount c; SemaphoreHandle_t done; };
+
+static void tcpCountIn(void *arg) {   // in the TCP/IP thread: the lists are its own
+  TcpCountReq *r = (TcpCountReq *)arg;
+  for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next) {
+    if (p->state == ESTABLISHED) r->c.est++;
+    else if (p->state == CLOSE_WAIT) r->c.closeWait++;
+    else if (p->state == FIN_WAIT_1 || p->state == FIN_WAIT_2) r->c.finWait++;
+    else r->c.other++;
+  }
+  for (struct tcp_pcb *p = tcp_tw_pcbs; p; p = p->next) r->c.timeWait++;
+  xSemaphoreGive(r->done);
+}
+
+static int socketsUsed() {
+  int n = 0;
+  for (int fd = LWIP_SOCKET_OFFSET; fd < LWIP_SOCKET_OFFSET + CONFIG_LWIP_MAX_SOCKETS; fd++)
+    if (lwip_fcntl(fd, F_GETFL, 0) >= 0) n++;
+  return n;
+}
+
+/** One line: sockets in use, TCP connections by state, internal heap free and largest block. */
+static void netDiag(char *out, size_t n) {
+  // On the heap: should the TCP/IP thread be stuck, the callback may still come later and must find it.
+  TcpCountReq *r = new TcpCountReq();
+  r->done = xSemaphoreCreateBinary();
+  bool queued = r->done && tcpip_callback(tcpCountIn, r) == ERR_OK;
+  bool counted = queued && xSemaphoreTake(r->done, pdMS_TO_TICKS(1000)) == pdTRUE;
+  TcpCount c = r->c;
+  if (counted || !queued) {
+    if (r->done) vSemaphoreDelete(r->done);
+    delete r;
+  }   // else leave it to the late callback (a few bytes, once per stuck thread)
+  int len = snprintf(out, n, "sock %d/%d, ", socketsUsed(), CONFIG_LWIP_MAX_SOCKETS);
+  if (counted)
+    len += snprintf(out + len, n - len, "tcp est %d cw %d fw %d tw %d oth %d, ", c.est, c.closeWait, c.finWait, c.timeWait, c.other);
+  else
+    len += snprintf(out + len, n - len, "tcp thread silent, ");
+  snprintf(out + len, n - len, "heap %u blk %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+}
+
+/** Ask the own page (/ping) over 127.0.0.1: the same server, sockets and TCP connections verpixeld needs. false: why says what failed. */
+static bool webProbe(char *why, size_t n) {
+  int s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s < 0) { snprintf(why, n, "no socket (%d)", errno); return false; }
+  fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+  sockaddr_in a = {};
+  a.sin_family = AF_INET;
+  a.sin_port = htons(5000);
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);   // the own Wi-Fi address does not loop back here
+  bool ok = false;
+  auto wait = [&](bool forWrite, int ms) {
+    fd_set f;
+    FD_ZERO(&f);
+    FD_SET(s, &f);
+    timeval tv = {ms / 1000, (ms % 1000) * 1000};
+    return select(s + 1, forWrite ? nullptr : &f, forWrite ? &f : nullptr, nullptr, &tv) > 0;
+  };
+  if (connect(s, (sockaddr *)&a, sizeof a) != 0 && errno != EINPROGRESS) snprintf(why, n, "connect (%d)", errno);
+  else if (!wait(true, 3000)) snprintf(why, n, "no connection in 3 s");
+  else {
+    int err = 0;
+    socklen_t el = sizeof err;
+    getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el);
+    static const char req[] = "GET /ping HTTP/1.0\r\n\r\n";
+    char buf[16] = {};
+    if (err) snprintf(why, n, "connect (%d)", err);
+    else if (send(s, req, sizeof req - 1, 0) != (int)sizeof req - 1) snprintf(why, n, "send (%d)", errno);
+    else if (!wait(false, 5000)) snprintf(why, n, "no answer in 5 s");
+    else {
+      uint32_t t0 = millis();
+      int got = 0, r = 0;
+      while (got < 12 && millis() - t0 < 5000) {
+        r = recv(s, buf + got, sizeof buf - 1 - got, 0);
+        if (r > 0) got += r;
+        else if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) break;
+        else wait(false, 500);
+      }
+      if (got < 12) snprintf(why, n, "no answer (got %d, recv %d, errno %d)", got, r, r < 0 ? errno : 0);
+      else if (strncmp(buf + 9, "200", 3)) snprintf(why, n, "answer %.12s", buf);
+      else ok = true;
+    }
+  }
+  close(s);
+  return ok;
+}
+
+static void webCheckTask(void *) {
+  bool everOk = false;
+  vTaskDelay(pdMS_TO_TICKS(90000));
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(g_webFails ? 10000 : 30000));
+    if (g_apMode || WiFi.status() != WL_CONNECTED) { g_webFails = 0; continue; }
+    char why[40], diag[96];
+    g_webChecks++;
+    if (webProbe(why, sizeof why)) {
+      everOk = true;
+      if (g_webFails) Serial.printf("[web] answers again after %u misses\n", g_webFails);
+      g_webFails = 0;
+      continue;
+    }
+    g_webFails++;
+    netDiag(diag, sizeof diag);
+    snprintf(g_webLast, sizeof g_webLast, "%lu s: %s, %s", (unsigned long)(millis() / 1000), why, diag);
+    g_webLastMagic = 0x57454231;
+    Serial.printf("[web] own page did not answer (%u): %s\n", g_webFails, g_webLast);
+    // A new server (new listening socket) after three misses in a row, again every six. Never a restart: with Wi-Fi
+    // losing packets the page can be slow while the sound still plays, and a restart would cut the sound.
+    if (g_webFails % 6 == 3 && everOk) g_webRebuild = true;
+  }
+}
+
+/**
+ * The core's WebServer, with a connection check that works. NetworkClient::connected() asks recv(fd, .., 0) and then
+ * reads errno, which that call leaves alone. A stale ECONNRESET from anything else in this task dropped every fresh
+ * connection unread (the caller got a reset); errno cleared instead kept connections the caller had given up on, five
+ * seconds each, and the page fell behind. So errno is set from the connection itself: a peek that finds it closed by
+ * the other side says ENOTCONN, a real error stays, anything else (data or nothing yet) says EWOULDBLOCK.
+ */
+class SafeWebServer : public WebServer {
+public:
+  using WebServer::WebServer;
+  void handle() {
+    errno = EWOULDBLOCK;
+    int fd = _currentStatus != HC_NONE ? _currentClient.fd() : -1;
+    if (fd >= 0) {
+      char c;
+      int r = recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+      if (r == 0) errno = ENOTCONN;
+      else if (r > 0 || errno == EAGAIN) errno = EWOULDBLOCK;
+      // One connection at a time, four waiting: the core waits 5 s for a request that does not come. With Wi-Fi
+      // losing packets that filled the queue and the page stopped taking connections. 2 s, then the next one.
+      if (r < 0 && errno == EWOULDBLOCK && _currentStatus == HC_WAIT_READ && millis() - _statusChange > 2000) _currentClient.stop();
+    }
+    // Phosphor sends no server-sent events: a connection held after its answer is the bug below, let it go.
+    if (_currentStatus == HC_WAIT_CLOSE) _currentClient.stop();   // connected() is false then, the server moves on
+    bool idle = _currentStatus == HC_NONE;
+    handleClient();
+    if (idle && _currentStatus != HC_NONE) {
+      accepted++;
+      // Core 3.0.4: NetworkClient(int fd), the one accept() uses, leaves _sse uninitialised. Where it happened to be
+      // true, the server kept the connection open after the answer as an event stream, for as long as the caller
+      // kept it (verpixeld, browsers): no other connection was taken, and the page was dead while the sound played.
+      _currentClient.setSSE(false);
+    }
+  }
+  uint32_t accepted = 0;   // connections taken, for the diagnosis
+  /** Where the server stands: state (0 idle, 1 waiting for the request, 2 waiting for the close), since when, fd. */
+  void describe(char *out, size_t n) {
+    snprintf(out, n, "web state %d for %lu ms, fd %d, taken %lu", (int)_currentStatus,
+             (unsigned long)(millis() - _statusChange), _currentClient.fd(), (unsigned long)accepted);
+  }
+};
 
 static void wifiNote(const char *text) {
   uint8_t i = g_wifiLogPos++ % 6;
@@ -181,7 +353,7 @@ poll();setInterval(poll,1000);
 
 struct Net {
   AsyncUDP udp;
-  WebServer *web = nullptr;
+  SafeWebServer *web = nullptr;
   DNSServer dns;
   IPAddress peerIp;  uint16_t peerPort = 0;    // the PTON sender: feedback goes there
   IPAddress ctlIp;   uint16_t ctlPort = 0;     // the VPLY sender: keys go there
@@ -236,6 +408,7 @@ struct Net {
     udp.listen(7779);
     udp.onPacket([this](AsyncUDPPacket &p) { onPacket(p); });
     startWeb(g_apMode ? 80 : 5000);
+    xTaskCreatePinnedToCore(webCheckTask, "webchk", 4096, nullptr, 1, nullptr, 0);
   }
 
   void startAp(bool keepStation) {
@@ -381,7 +554,7 @@ struct Net {
   }
 
   void sendFeedback() {
-    if (!peerPort) return;
+    if (!peerPort && !ctlPort) return;
     uint8_t b[12];
     uint16_t fill = (uint16_t)min<uint32_t>(audio.w - audio.r, 65535);
     uint16_t und = (uint16_t)audio.underruns, ovr = (uint16_t)audio.overruns;
@@ -391,8 +564,18 @@ struct Net {
     memcpy(b + 6, &und, 2);
     memcpy(b + 8, &ovr, 2);
     memcpy(b + 10, &flags, 2);
-    udp.writeTo(b, sizeof b, peerIp, peerPort);
+    if (peerPort) udp.writeTo(b, sizeof b, peerIp, peerPort);
+    // VALV once a second to verpixeld's control socket, which it reads: "here", even while /status is slow over
+    // Wi-Fi (one connection at a time, lost packets). verpixeld shows the board online on either. Uptime in s.
+    uint32_t now = millis();
+    if (ctlPort && now - aliveAt >= 1000) {
+      aliveAt = now;
+      uint32_t up = now / 1000;
+      uint8_t a[8] = {'V', 'A', 'L', 'V', (uint8_t)up, (uint8_t)(up >> 8), (uint8_t)(up >> 16), (uint8_t)(up >> 24)};
+      udp.writeTo(a, sizeof a, ctlIp, ctlPort);
+    }
   }
+  uint32_t aliveAt = 0;
 
   // ---- web ----
 
@@ -536,7 +719,14 @@ struct Net {
       if (j.endsWith("\"")) j += ',';
       j += '"'; jsonEscape(j, l); j += '"';
     }
-    j += "],\"blk\":" + String(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    j += "],\"webChecks\":" + String(g_webChecks) + ",\"webFails\":" + String(g_webFails)
+       + ",\"webFixes\":" + String(g_webFixes) + ",\"loopMax\":" + String(g_loopMax)
+       + ",\"loopMaxAt\":" + String(g_loopMaxAt) + ",\"webLast\":\"";
+    if (g_webLastMagic == 0x57454231) { g_webLast[sizeof g_webLast - 1] = 0; jsonEscape(j, g_webLast); }
+    char nd[96];
+    netDiag(nd, sizeof nd);
+    j += "\",\"net\":\""; jsonEscape(j, nd);
+    j += "\",\"blk\":" + String(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     j += "";
     j += ",\"ssid\":\""; jsonEscape(j, cfg.ssid.c_str());
     j += "\",\"title\":\""; jsonEscape(j, t);
@@ -577,7 +767,7 @@ struct Net {
   }
 
   void startWeb(uint16_t port) {
-    web = new WebServer(port);
+    web = new SafeWebServer(port);
     web->on("/", HTTP_GET, [this]() { web->send_P(200, "text/html", PageHtml); });
     // A station's logo as the display gets it (PBM, 32x32; the bits are the display's own rows), to check
     // the decoder without tuning in: /pic?url=...&name=... (asks radio-browser on the first call: call
@@ -629,6 +819,7 @@ struct Net {
       free(cs);
       web->send(200, "text/plain", j);
     });
+    web->on("/ping", HTTP_GET, [this]() { web->send(200, "text/plain", "ok"); });
     web->on("/status", HTTP_GET, [this]() {
       web->sendHeader("Access-Control-Allow-Origin", "*");
       web->send(200, "application/json", statusJson());
@@ -974,7 +1165,22 @@ struct Net {
   }
 
   void loop() {
-    if (web) web->handleClient();
+    {   // the longest the main loop (and with it the web page) stood still
+      uint32_t t = millis();
+      static uint32_t last = t;
+      if (t - last > g_loopMax && t > 30000) { g_loopMax = t - last; g_loopMaxAt = t / 1000; }
+      last = t;
+    }
+    if (g_webRebuild && web) {   // the self-check found the page dead: a new server, a new listening socket
+      g_webRebuild = false;
+      g_webFixes++;
+      web->stop();
+      delete web;
+      web = nullptr;
+      startWeb(g_apMode ? 80 : 5000);
+      Serial.println("[web] server rebuilt");
+    }
+    if (web) web->handle();
     lossWatch(millis());
     if (keyCheckAt && (int32_t)(millis() - keyCheckAt) >= 0) {
       keyCheckAt = 0;

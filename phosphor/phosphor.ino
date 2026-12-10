@@ -30,7 +30,7 @@
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 
-#define FW_VERSION "0.11.0"
+#define FW_VERSION "0.12.0"
 #define PRODUCT "Phosphor"
 
 #include "Board.h"
@@ -345,6 +345,14 @@ static void handleSerial() {
     if (sp > 0) { cmd = line.substring(0, sp); arg = line.substring(sp + 1); arg.trim(); }
     if (cmd == "h" || cmd == "?") serialHelp();
     else if (cmd == "s") printStatus();
+    else if (cmd == "net") {   // sockets, TCP connections, internal heap; the web self-check's last miss
+      char d[96];
+      netDiag(d, sizeof d);
+      char w[80] = "no web server";
+      if (net.web) net.web->describe(w, sizeof w);
+      Serial.printf("[net] %s | %s (ap %d) | web checks %lu, misses %u, rebuilt %u | last miss: %s\n", d,
+                    w, g_apMode ? 1 : 0, (unsigned long)g_webChecks, g_webFails, g_webFixes, g_webLastMagic == 0x57454231 ? g_webLast : "none");
+    }
     else if (cmd == "wifi") {
       int s2 = arg.indexOf(' ');
       cfg.ssid = s2 > 0 ? arg.substring(0, s2) : arg;
