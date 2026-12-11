@@ -103,7 +103,7 @@ For the weather, enter a town under Display, "Weather for".
 
 ## As a verpixeld speaker
 
-Add the board's address in verpixeld (Settings → Audio → Panels) and tick "Sound". Phosphor answers
+Add the board's address in verpixeld (Settings → Panels) and tick "Sound". Phosphor answers
 verpixeld's `GET /status` as `"kind":"verpixeld-audio"`, `"board":"esp32-speaker"`, `"screen":1`, so
 verpixeld sends it sound, title, clock and its lists; "Source" in the menu switches between verpixeld and
 the radio. AirPlay takes over while a phone plays and gives back when it stops.
