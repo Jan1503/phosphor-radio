@@ -344,7 +344,10 @@ struct Player {
 
       // Gain glides to the wanted level (no clicks when the volume jumps).
       uint8_t vol = effectiveVolume();
-      int32_t want = effectiveMute() ? 0 : (int32_t)(32768.0f * powf(vol / 100.0f, 2.0f));
+      // A smoke alarm silences the source (it runs on, unheard) and beeps whatever volume, mute and standby say.
+      bool alarm = smoke.active(), beep = smoke.beeping();
+      if (!beep) smoke.restart();
+      int32_t want = alarm || effectiveMute() ? 0 : (int32_t)(32768.0f * powf(vol / 100.0f, 2.0f));
       float peak = 0, pkL = 0, pkR = 0, sqL = 0, sqR = 0;
       bool stereo = cfg.stereo;
       bool eq = lowShelf.on || highShelf.on;
@@ -359,7 +362,9 @@ struct Player {
           rr = (int16_t)(f >> 16);
           scope[scopePos++ & (FftSize - 1)] = (int16_t)(((int32_t)l + rr) >> 1);
         }
-        gainQ15 += (want - gainQ15) / 64;
+        // The last 63 steps one by one: the division alone stops there, and "mute" stayed faintly audible.
+        int32_t gap = want - gainQ15;
+        gainQ15 += gap / 64 ? gap / 64 : (gap > 0) - (gap < 0);
         float fl = l, fr = rr;
         if (eq) {
           if (lowShelf.on) { fl = lowShelf.run(fl, 0); fr = lowShelf.run(fr, 1); }
@@ -390,6 +395,7 @@ struct Player {
           vl = (toneCh & 1) ? t : 0;
           vr = (toneCh & 2) ? t : 0;
         }
+        if (alarm) vl = vr = beep ? smoke.sample(rate) : 0;
         float a = fabsf((abs(vl) > abs(vr) ? vl : vr) / 32768.0f);
         if (a > peak) peak = a;
         out[2 * i] = (int16_t)vl;
@@ -402,11 +408,14 @@ struct Player {
       rmsR = sqrtf(sqR / BlockFrames) / 32768.0f;
       if (!play) memset(scopeL, 0, sizeof scopeL), memset(scopeR, 0, sizeof scopeR);
 
+      // Muted or in standby what plays is silence too: amp and line out go off.
+      bool audible = play && (want || gainQ15);
+
       // PCM5102A line out: soft mute after 2 s of silence, like the amp.
       if (PIN_DAC_MUTE >= 0) {
         static bool dacOn = false;
         static uint32_t dacSilent = 0;
-        if (play || toneCh) { dacSilent = 0; if (!dacOn) { digitalWrite(PIN_DAC_MUTE, HIGH); dacOn = true; } }
+        if (audible || toneCh || beep) { dacSilent = 0; if (!dacOn) { digitalWrite(PIN_DAC_MUTE, HIGH); dacOn = true; } }
         else if (dacOn) {
           if (!dacSilent) dacSilent = now;
           else if (now - dacSilent > 2000) { digitalWrite(PIN_DAC_MUTE, LOW); dacOn = false; }
@@ -414,7 +423,7 @@ struct Player {
       }
       // Amp off after 2 s of silence (no hiss), on before the first sound; off at once with "Speaker" off.
       // (Two amps in stereo have GPIO 7 not wired: then this changes nothing.)
-      if (cfg.speaker && (play || toneCh)) {
+      if (beep || (cfg.speaker && (audible || toneCh))) {
         silentSince = 0;
         if (!ampOn) ampSwitch(true);
       } else if (ampOn) {

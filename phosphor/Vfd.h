@@ -562,6 +562,85 @@ struct Vfd {
     g.drawStr(0, 63, "hold: off   turn: volume");
   }
 
+  /** Breaks text into lines no wider than w (at blanks; a longer word is cut). Returns how many it needs. */
+  int wrap(const char *text, int w, char lines[][48], int maxLines, bool &cut) {
+    int n = 0;
+    cut = false;
+    while (*text) {
+      while (*text == ' ') text++;
+      if (!*text) break;
+      char t[48];
+      size_t fit = 0, blank = 0, i = 0;
+      while (text[i] && i < sizeof t - 5) {
+        size_t next = i + 1;
+        while ((text[next] & 0xC0) == 0x80) next++;   // whole UTF-8 characters
+        memcpy(t, text, next);
+        t[next] = 0;
+        if (g.getUTF8Width(t) > w) break;
+        if (text[i] == ' ') blank = i;
+        fit = i = next;
+      }
+      if (!fit) break;
+      size_t take = !text[fit] || text[fit] == ' ' || !blank ? fit : blank;
+      if (n < maxLines) { memcpy(lines[n], text, take); lines[n][take] = 0; }
+      n++;
+      if (text[take] && text[take] != ' ') cut = true;   // rather a smaller font, if there is one
+      text += take;
+    }
+    return n;
+  }
+
+  /** Smoke: what and where, as big as it fits, the whole glass inverting every 0.6 s. */
+  void drawSmoke(uint32_t now) {
+    char t[sizeof smoke.text], head[32];
+    portENTER_CRITICAL(&hostMux);
+    memcpy(t, smoke.text, sizeof t);
+    portEXIT_CRITICAL(&hostMux);
+    // "Smoke · Kitchen, Hall": the kind goes into the head line, the rooms get the space.
+    const char *where = t;
+    char *dot = strstr(t, " \xC2\xB7 ");
+    if (dot) { *dot = 0; where = dot + 4; }
+    snprintf(head, sizeof head, "%s ALARM", !dot || !strcmp(t, "Smoke") ? "SMOKE" : !strcmp(t, "Carbon monoxide") ? "CO" : t);
+    for (char *c = head; *c; c++) if (*c >= 'a' && *c <= 'z') *c -= 32;
+    g.drawBox(0, 0, 128, 14);
+    g.setDrawColor(0);
+    g.setFont(u8g2_font_7x13B_tf);
+    g.drawUTF8(max(0, (128 - g.getUTF8Width(head)) / 2), 12, head);
+    g.setDrawColor(1);
+
+    static const struct { const uint8_t *font; uint8_t lines, step, up; } Fonts[] = {
+      {u8g2_font_helvB18_tf, 1, 22, 18}, {u8g2_font_helvB14_tf, 2, 19, 14}, {u8g2_font_helvB12_tf, 2, 18, 12},
+      {u8g2_font_7x13B_tf, 3, 13, 10}, {u8g2_font_5x8_tf, 4, 9, 7}};
+    static char lines[8][48];
+    int n = 0, f = 0;
+    for (; f < 5; f++) {
+      g.setFont(Fonts[f].font);
+      bool cut;
+      n = wrap(where, 126, lines, 8, cut);
+      if (n <= Fonts[f].lines && !cut) break;
+    }
+    int first = 0;
+    if (f == 5) {             // more rooms than fit: two pages, 2.4 s each
+      f = 4;
+      n = min(n, 8);
+      if (n > 4 && (now / 2400) % 2) first = 4, n -= 4;
+      else n = min(n, 4);
+    }
+    int h = (n - 1) * Fonts[f].step + Fonts[f].up;
+    int y = 15 + (40 - h) / 2 + Fonts[f].up;
+    for (int i = 0; i < n; i++)
+      g.drawUTF8(max(0, (128 - g.getUTF8Width(lines[first + i])) / 2), y + i * Fonts[f].step, lines[first + i]);
+
+    const char *hint = smoke.silenced ? "hold: back to normal" : "click: silence";
+    g.setFont(u8g2_font_5x8_tf);
+    g.drawStr((128 - g.getStrWidth(hint)) / 2, 63, hint);
+    if ((now / 600) % 2) {
+      g.setDrawColor(2);      // XOR
+      g.drawBox(0, 0, 128, 64);
+      g.setDrawColor(1);
+    }
+  }
+
   /**
    * A new station: a dial as on an old tuner for 1.8 s, its needle gliding to the station's place (a place
    * made from the name, the same every time), the name above it.
@@ -702,9 +781,14 @@ void Vfd::frame(uint32_t now) {
     sendWallSpectrum();
   }
   int level = cfg.vfdBright;   // 0 brightest .. 15 darkest
-  bool splash = (int32_t)(now - splashUntil) < 0;
+  bool burning = smoke.active();
+  bool splash = !burning && (int32_t)(now - splashUntil) < 0;
 
-  if (splash) {
+  if (burning) {
+    drawSmoke(now);   // before everything else
+    lastActive = now;
+    idle = false;
+  } else if (splash) {
     // Glow-on as a tube that warms up: the letters come up dot by dot, the light rises and flickers twice;
     // the emblem's waves go out one after the other.
     uint32_t t = now - (splashUntil - 2500);
@@ -797,7 +881,7 @@ void Vfd::frame(uint32_t now) {
     }
   }
   g_animShown = animNow;
-  drawToast(now);
+  if (!burning) drawToast(now);
 
   // No shifting of the whole picture against burn-in: it pushed the last column of text off the right edge.
   // The idle and standby pictures move by themselves instead.
@@ -810,6 +894,7 @@ void Vfd::frame(uint32_t now) {
     struct tm t;
     if (cfg.nightDim && !alarmClock.ringing && localTm(t) && (t.tm_hour >= 22 || t.tm_hour < 7)) level += 5;
   }
+  if (burning) level = 0;   // full brightness, at night too
   level = constrain(level, 0, 15);
   if (level != shownBright) cmd(0x40 | level), shownBright = level;
   flush(false);

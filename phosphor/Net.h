@@ -198,7 +198,7 @@ static void wifiNote(const char *text) {
 static const uint32_t MagicPton = 0x4E4F5450, MagicVol = 0x4C4F5656, MagicTitle = 0x54495456;
 static const uint32_t MagicClock = 0x4B4C4356, MagicPlay = 0x594C5056, MagicSet = 0x54455356;
 static const uint32_t MagicKey = 0x59454B56, MagicList = 0x54534C56, MagicListLong = 0x58534C56;
-static const uint32_t MagicSpc = 0x43505356;
+static const uint32_t MagicSpc = 0x43505356, MagicAlert = 0x524C4156;
 
 static const char PageHtml[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Phosphor</title>
@@ -434,6 +434,9 @@ struct Net {
       return;
     }
     switch (magic) {
+      case MagicAlert:
+        smoke.take(d, n);
+        return;   // comes even when no wall runs: no sign of one
       case MagicVol:
         if (n >= 6) { cfg.volume = min<uint8_t>(d[4], 100); cfg.muted = d[5] != 0; }
         break;
@@ -689,6 +692,8 @@ struct Net {
     j += "\",\"ip\":\"" + ip + "\",\"ver\":\"" FW_VERSION "\",\"udp\":7779,\"web\":5000";
     // 1: a small text screen (title, clock); 0: none. verpixeld sends neither pictures nor lists.
     j += ",\"screen\":" + String(cfg.vfd ? 1 : 0);
+    j += ",\"gain\":" + String(audio.gainQ15) + ",\"amp\":" + String(audio.ampOn ? 1 : 0);
+    j += ",\"smoke\":" + String(smoke.active() ? 1 : 0);
     j += ",\"vol\":" + String(effectiveVolume()) + ",\"mute\":" + String(effectiveMute() ? 1 : 0);
     j += ",\"up\":" + String(millis() / 1000) + ",\"live\":" + String(audio.live ? 1 : 0);
     j += ",\"fill\":" + String(audio.w - audio.r) + ",\"fillMs\":" + String(audio.fillMs());

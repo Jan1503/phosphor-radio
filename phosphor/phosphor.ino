@@ -30,7 +30,7 @@
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 
-#define FW_VERSION "0.12.0"
+#define FW_VERSION "0.13.1"
 #define PRODUCT "Phosphor"
 
 #include "Board.h"
@@ -268,6 +268,7 @@ static void toast(const char *text);
 enum class Ev : uint8_t { Turn, Click, Double, Hold, PressTurn, LongHold };
 static void uiEvent(Ev e, int d);
 
+#include "Smoke.h"
 #include "Player.h"
 #include "History.h"
 #include "Radio.h"
@@ -286,6 +287,7 @@ static void updateLed() {
   static uint32_t next = 0;
   if ((int32_t)(millis() - next) < 0) return;
   next = millis() + 100;
+  if (smoke.active()) { neopixelWrite(PIN_LED, (millis() / 500) % 2 ? 80 : 0, 0, 0); return; }   // red blink: smoke
   if (g_apMode) { neopixelWrite(PIN_LED, 0, 0, (millis() / 500) % 2 ? 30 : 0); return; }      // blue blink: set-up
   if (WiFi.status() != WL_CONNECTED) { neopixelWrite(PIN_LED, 0, 0, 25); return; }            // blue: Wi-Fi
   if (radio.source == SRC_VERPIXELD && millis() - host.lastSeen > 5000) {                    // red: no verpixeld

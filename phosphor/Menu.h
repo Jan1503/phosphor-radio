@@ -775,6 +775,10 @@ static void menuEvent(Ev e, int d) {
 
 /** Everything the encoder does, from the input task (and /ui on the web server). */
 static void uiEvent(Ev e, int d) {
+  if (smoke.onEvent(e)) {   // before everything else, the alarm clock too
+    if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
+    return;
+  }
   if (!menu.lock) menu.lock = xSemaphoreCreateMutex();
   xSemaphoreTake(menu.lock, portMAX_DELAY);
   uint32_t now = millis();

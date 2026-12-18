@@ -112,6 +112,17 @@ the sleep timer, Setup): the radio stops, amp and line out are muted, the displa
 the date and the next alarm, the group moving to a new place every 2 minutes. A click wakes it; the
 radio plays again if it played before.
 
+**Smoke alarm:** when a smoke, carbon monoxide or gas detector in Home Assistant goes off, verpixeld tells the
+board (`VALR`, about once a second). It goes over everything, whatever plays: the display shows the room (or
+the detector's name if it has no room in Home Assistant) at full brightness, the whole glass inverting, and the
+speaker beeps three times every 3 s at a fixed level. Volume, mute, standby, night dimming and "Speaker" off do
+not matter; radio, AirPlay and verpixeld's sound stay silent meanwhile. Click = beeps off, the picture stays.
+Hold after that = back to normal on this board, until there is a new alarm. It ends by itself when the detectors
+are clear, or when verpixeld has not been heard for 15 s. The line out beeps too. With the VFD switched off
+in the settings verpixeld sends no alarm. The doorbell is not shown
+here. Needs verpixeld of 2026-12-18 or later, with Home Assistant connected and the board in Settings > Panels.
+**This board is only an extra; the detectors themselves are the alarm.**
+
 The lists come from verpixeld as `VLST`/`VLSX` (it sends them to boards with `"screen":1` too), wall,
 sleep and alarm from `VSET`; choices go back as panel keys (`VKEY`), as on the 3.5" board. With the wall
 visualizer on, the speaker sends its spectrum (`VSPC`) while it plays.
