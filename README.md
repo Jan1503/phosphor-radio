@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/img/splash.png" width="640" alt="Phosphor's start screen on the VFD"></p>
+<p align="center"><img src="case/photos/front.jpg" width="640" alt="Phosphor in its wooden case: VFD and knob on the slanted panel, speaker below"></p>
 
 <h1 align="center">Phosphor</h1>
 
@@ -12,7 +12,16 @@ gear: title and artist, the cover or the station's logo, VU needles, a spectrum,
 One rotary encoder does everything; a web page on the board does the rest.
 
 <p align="center">
-<img src="docs/img/playing.png" width="410" alt="Now playing"> <img src="docs/img/vu.png" width="410" alt="VU needles">
+<img src="docs/img/splash.png" width="270" alt="The start screen"> <img src="docs/img/playing.png" width="270" alt="Now playing"> <img src="docs/img/vu.png" width="270" alt="VU needles">
+</p>
+
+## The case
+
+Laser-cut from 3 mm wood, 164 × 163 × 72 mm, with a full-range speaker, a battery charged over USB-C, line out and a
+Wi-Fi antenna. Cutting files, drawings, parts and assembly steps are in [case](case/README.md).
+
+<p align="center">
+<img src="case/photos/playing.jpg" width="270" alt="Playing a station"> <img src="case/photos/back.jpg" width="234" alt="The back: antenna, line out, USB-C"> <img src="case/photos/inside.jpg" width="320" alt="Inside, the back panel taken off">
 </p>
 
 ## What it does

@@ -2,3 +2,5 @@ _build/
 *.bin
 *.elf
 *.map
+# original photos: they carry the place they were taken
+case/images/
