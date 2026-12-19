@@ -7,7 +7,7 @@ panel; it reports `"screen":1` (or 0 without the VFD), so verpixeld sends it no 
 ## Boards
 
 One firmware for two boards; the build picks the pins (`Board.h`): with octal PSRAM (`PSRAM=opi`) it is the
-**ESP32-S3-N16R8** DevKitC-1 style board (16 MB flash, 8 MB PSRAM, U.FL antenna socket on the module), else
+**ESP32-S3-N16R8** DevKitC-1 style board (16 MB flash, 8 MB PSRAM, U.FL antenna socket on the module, [connected by a wire bridge](../case/README.md#antenna)), else
 the **ESP32-S3-Zero**.
 
 | Function | N16R8 GPIO | S3-Zero GPIO |

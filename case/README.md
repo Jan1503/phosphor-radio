@@ -15,6 +15,8 @@ All dimensions are at the top of `phosphor_case.py`; after a change run `python 
 | The VFD on its four blocks | Back panel laid down: perfboard with the ESP32 on the left, DAC on the right |
 | ![Inside](photos/inside.jpg) | ![Playing](photos/playing.jpg) |
 | Inside: speaker, perfboard, cell and charger | Done |
+| ![Radio](photos/radio.jpg) | ![On the sideboard](photos/room.jpg) |
+| Playing a station | On the sideboard |
 
 ## What holds what
 | Part | Fastened with |
@@ -96,7 +98,7 @@ them: try a corner of it on scrap too.
 5. Push the two brackets into the back panel and glue them. Screw the DAC onto 3 mm standoffs, parts to
    the middle, RCA to the back. Screw the ESP32's perfboard (see below) upright onto its bracket, 3 mm spacers, parts to
    the middle. Screw the antenna socket into the hole at the top (seen from behind on the left) and plug its cable into
-   the ESP32.
+   the ESP32. Check the wire bridge on the module first, see [Antenna](#antenna).
 6. The charger stands on the floor, in the gap of the back rings under the DAC (`phosphor-charger.png`):
    - Charger base, on it the USB riser (20 × 14 mm), on that the USB-C socket board, socket to the back. Two screws M2.5 × 16 from below
      through floor, base, riser and board, nuts on top. A little glue under base and riser; the screws line everything up.
@@ -137,7 +139,19 @@ It carries the ESP32, the MAX98357A and the level shifter (`phosphor-boards.png`
 - Solder joints below must stay shorter than the 3 mm spacers. The bracket is wood, so nothing can short there.
 
 ## Antenna
-For an ESP32 module with a u.FL socket (WROOM-1**U**). The antenna folds flat against the back, below the top edge, and
+For an ESP32 module with a U.FL socket. There are two kinds:
+- **Only a socket** (WROOM-1**U**): nothing to do.
+- **A printed antenna and a socket**, as on the board used here: only one of them is connected, as delivered often the
+  printed one. Then the antenna at the socket does nothing until the connection is moved: take it off the pads of the printed antenna and put
+  it onto the ones of the socket, with a 0 Ω resistor or a tiny wire bridge. Bridge only one way, never both.
+
+<img src="photos/antenna-bridge.jpg" width="420" alt="Close-up of the ESP32 module: wire bridge in the circle, U.FL socket below it">
+
+In the circle: the wire bridge to the U.FL socket. The pad next to it (R6, towards the printed antenna) stays open. Other
+boards have other pads and names, so follow the traces on yours. The pads are tiny: fine tip, little solder, and check
+with a magnifying glass that nothing touches the metal shield.
+
+The antenna folds flat against the back, below the top edge, and
 cannot be seen from the front; turned up it stands above the case. Never run the board without it.
 
 ## Battery

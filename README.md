@@ -23,6 +23,12 @@ Wi-Fi antenna. Cutting files, drawings, parts and assembly steps are in [case](c
 <p align="center">
 <img src="case/photos/playing.jpg" width="270" alt="Playing a station"> <img src="case/photos/back.jpg" width="234" alt="The back: antenna, line out, USB-C"> <img src="case/photos/inside.jpg" width="320" alt="Inside, the back panel taken off">
 </p>
+<p align="center">
+<img src="case/photos/room.jpg" width="277" alt="On the sideboard, with a spectrum on the display"> <img src="case/photos/clock.jpg" width="277" alt="Clock with date and weather"> <img src="case/photos/search.jpg" width="277" alt="Searching for a station with the knob">
+</p>
+
+**Using an external antenna?** Many N16R8 boards have a printed antenna and a U.FL socket, and only one of them is
+connected. Look [here](case/README.md#antenna) for the wire bridge that switches to the socket.
 
 ## What it does
 
