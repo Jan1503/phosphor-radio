@@ -30,7 +30,7 @@
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 
-#define FW_VERSION "0.14.0"
+#define FW_VERSION "0.14.2"
 #define PRODUCT "Phosphor"
 
 #include "Board.h"
@@ -457,6 +457,7 @@ void loop() {
   menuLoop();
   alarmClock.loop();
   updateLed();
+  radio.noteOn();
   // Firmware good after 60 s with the tasks alive (they feed the watchdog; a hang restarts before this),
   // and with memory left for Wi-Fi: a build that ate the internal RAM kept Wi-Fi "connected" but deaf
   // (no ping, no web page) and must not be kept. It stays on probation; the next restart goes back.

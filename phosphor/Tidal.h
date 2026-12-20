@@ -240,7 +240,9 @@ struct Tidal {
     fields(f["item"].to<JsonObject>());
     fields(f["playlist"].to<JsonObject>());
     JsonDocument doc(&psAlloc);
-    if (get(path, doc, &filter) != 200) return -1;
+    int code = get(path, doc, &filter);
+    if (code == 404) snprintf(error, sizeof error, "No longer on Tidal");   // a favourite can outlive its album
+    if (code != 200) return -1;
     totalOut = doc["totalNumberOfItems"] | 0;
     int n = 0;
     for (JsonObject w : doc["items"].as<JsonArray>()) {

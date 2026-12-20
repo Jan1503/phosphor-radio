@@ -867,6 +867,25 @@ struct Radio {
     p.putUChar("src", source);
     p.end();
   }
+  /**
+   * From loop(): whether a station plays, to NVS once it has been so for 2 s (stepping through favorites
+   * writes nothing). Not while an update stops the radio: it plays again after that.
+   */
+  void noteOn() {
+    static int8_t saved = -1;
+    static uint32_t since = 0;
+    if (!available || g_updateAt) { since = 0; return; }
+    bool on = playing && !music && source == SRC_RADIO;
+    if (saved == (on ? 1 : 0)) { since = 0; return; }
+    if (!since) { since = millis() | 1; return; }
+    if (millis() - since < 2000) return;
+    Preferences p;
+    p.begin("radio", false);
+    if (p.getUChar("on", 255) != (on ? 1 : 0)) p.putUChar("on", on ? 1 : 0);
+    p.end();
+    saved = on ? 1 : 0;
+    since = 0;
+  }
   /** The station that played last (not a track), e.g. for the alarm. false: none. */
   bool playLastStation() {
     if (url[0] && !music) { play(station, url); return true; }
@@ -885,18 +904,20 @@ struct Radio {
     p.begin("radio", true);
     uint8_t src = p.getUChar("src", SRC_VERPIXELD);
     String n = p.getString("lastName", ""), u = p.getString("lastUrl", "");
+    bool on = p.getUChar("on", 1) != 0;
     p.end();
     if (src != SRC_RADIO || !u.length()) return;
     // After a crash or a watchdog the station may be the cause: keep it chosen but stopped, or a station
     // that breaks the decoder would restart the board for ever.
     esp_reset_reason_t why = esp_reset_reason();
-    if (why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT) {
+    bool crashed = why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT;
+    if (crashed || !on) {                  // stopped before: chosen, but silent
       source = SRC_RADIO;
       playing = false;
       snprintf(station, sizeof station, "%s", n.c_str());
       snprintf(url, sizeof url, "%s", u.c_str());
       refreshFavIndex();
-      snprintf(error, sizeof error, "stopped after a %s", resetReason());
+      if (crashed && on) snprintf(error, sizeof error, "stopped after a %s", resetReason());
       audio.switchSource(true, 44100);
       return;
     }

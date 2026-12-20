@@ -166,7 +166,8 @@ ignored. Switching back to verpixeld stops the radio.
 
 On the main screen with the radio: click = stop/play, press + turn = next/previous favorite. The display
 shows the song (ICY title, mostly "Artist - Title"), the station, an antenna while it plays, codec and bit
-rate. A station that played when the board went off plays again after the start, but not after a crash or a
+rate. A station that played when the board went off plays again after the start (one that was stopped stays
+stopped), but not after a crash or a
 watchdog restart: then it stays stopped ("stopped after a ..." in Info), so a station that upsets the
 decoder cannot restart the board again and again.
 

@@ -72,6 +72,7 @@ struct Music {
   static const int MaxDepth = 10;
   Crumb path[MaxDepth];
   int depth = 0;
+  volatile bool pushed = false;       // a folder is being opened: its crumb goes again if that fails
   int restoreSel = -1;              // after going up: where the cursor was
 
   // The queue.
@@ -163,6 +164,7 @@ struct Music {
     snprintf(c.title, sizeof c.title, "%s", listTitle);
     c.start = start;
     c.sel = max(0, menuSel);
+    pushed = true;
   }
   /** Opens folder i of the list shown. */
   void open(int i, int menuSel) {
@@ -772,6 +774,8 @@ struct Music {
   }
 
   void doBrowse(const char *id, int from) {
+    bool deeper = pushed;
+    pushed = false;
     error[0] = 0;
     MEntry *tmp = (MEntry *)heap_caps_malloc(sizeof(MEntry) * MusicPage, MALLOC_CAP_SPIRAM);
     if (!tmp) { snprintf(error, sizeof error, "no memory"); return; }
@@ -789,6 +793,14 @@ struct Music {
       Serial.printf("[music] %s: %d of %d from %d\n", id, n, total, from);
     } else {
       Serial.printf("[music] browse %s failed: %s\n", id, error);
+      // Not opened: the list shown is still the one before, so the path must not go deeper.
+      if (deeper && depth > 0) {
+        Crumb &c = path[--depth];
+        snprintf(listTitle, sizeof listTitle, "%s", c.title);
+        restoreSel = c.sel;
+        listGen++;
+        toast(error);
+      }
     }
     free(tmp);
   }
