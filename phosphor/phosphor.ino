@@ -30,7 +30,7 @@
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 
-#define FW_VERSION "0.13.1"
+#define FW_VERSION "0.14.0"
 #define PRODUCT "Phosphor"
 
 #include "Board.h"

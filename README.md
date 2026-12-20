@@ -38,6 +38,7 @@ connected. Look [here](case/README.md#antenna) for the wire bridge that switches
 | **Music** | The music on your NAS through its DLNA media server (MiniDLNA, Jellyfin, ...): folders, search, play all, shuffle, album art, seeking. Goes on where it was after a power cut. MP3, AAC, FLAC, OGG. |
 | **Podcasts** | RSS feeds added on the web page: the episodes newest first, with the show's picture; they seek and resume like tracks. |
 | **AirPlay** | Shows up in the AirPlay list of iPhone, iPad and Mac (AirPlay 1 / RAOP, ALAC). Song, artist, cover and time from the phone; volume both ways; play/pause and next from the knob. |
+| **Tidal** (experimental, not supported) | Your own tracks, albums, playlists and artists with a Tidal subscription, and a search. Unofficial and off until you set it up: [read this first](#tidal-experimental-not-supported). |
 | **verpixeld** | Still the speaker it started as: [verpixeld](https://github.com/Jan1503/verpixeld) finds it like its other audio boards and streams to it ([PixTone](https://github.com/Jan1503/pixtone) over UDP), with title, clock and the wall visualizer. |
 | **Display** | 7 views (now playing, VU needles, LED meter, spectrum, scope, goniometer, big clock) and 6 animations that take over after a few quiet minutes. Burn-in aware: nothing stands still for long. |
 | **Clock and alarm** | Two alarms with fade-in (station, music or beep), snooze, sleep timer that fades out over 5 minutes, a dim standby clock, the weather from open-meteo.com on the idle clocks. |
@@ -117,6 +118,23 @@ Without saved Wi-Fi (or with BOOT held for 3 s at start) Phosphor opens the acce
 Join it with a phone; the page at http://192.168.4.1 saves your network. Then open `http://<ip>:5000/`.
 For the weather, enter a town under Display, "Weather for".
 
+## Tidal (experimental, not supported)
+
+> [!WARNING]
+> This is a private experiment, not a Tidal product: not affiliated with, approved or supported by Tidal. It uses the
+> unofficial interface of Tidal's apps. Tidal's
+> [developer terms](https://developer.tidal.com/documentation/guidelines/guidelines-developer-terms) keep full tracks
+> to its own players, so using it may break your contract with Tidal and cost you the account. It may stop working any
+> day. There is no support for it; use it at your own risk.
+
+It needs a paid Tidal subscription and a client ID with its secret. **Neither is in this repository or in the firmware,
+so please do not ask for them or post them in an issue.** For the unofficial interface itself see the
+[python-tidal](https://github.com/EbbLabs/python-tidal) project, which is independent of this one. Streams with copy
+protection are not played, and nothing is saved or downloaded.
+
+In our tests Tidal sent AAC 320 kbit/s, also when asked for FLAC. Set-up and limits are in the
+[manual](docs/manual.md#tidal-n16r8-only-experimental-not-supported).
+
 ## As a verpixeld speaker
 
 Add the board's address in verpixeld (Settings → Panels) and switch "Sound" on; with several walls choose the one whose sound it plays. Phosphor answers
@@ -153,6 +171,7 @@ More in the [manual](docs/manual.md): AirPlay in detail, the radio, the sound pa
 - ALAC decoder: David Hammerton's `alac.c` (as in shairport-sync), MIT-style licence in the file's header.
 - [ESP32-audioI2S](https://github.com/schreibfaul1/ESP32-audioI2S) (GPL-3.0) for the radio streams,
   [U8g2](https://github.com/olikraus/u8g2), [ArduinoJson](https://arduinojson.org).
+- [python-tidal](https://github.com/EbbLabs/python-tidal) as the reference for Tidal's unofficial interface (no code taken over).
 - Stations: [radio-browser.info](https://www.radio-browser.info); weather: [open-meteo.com](https://open-meteo.com).
 
 ## License

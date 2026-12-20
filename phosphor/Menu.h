@@ -58,7 +58,7 @@ enum Id : uint8_t {
   I_BASS, I_BASSF, I_TREBLE, I_BALANCE, I_STEREO, I_SPEAKER, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
   I_RPLAY, I_RSAVE, I_RREMOVE, I_RTOP, I_RGENRE, I_TOVPX, I_SLEEP,
   I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_LOGOS, I_STANDBY, I_RESTART,
-  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE, I_MFIND, I_MPODS
+  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE, I_MFIND, I_MPODS, I_MTIDAL
 };
 
 struct MItem {
@@ -234,6 +234,7 @@ static void build(uint8_t s) {
         if (!music.foundCount) add(K_TEXT, I_NONE, music.error[0] ? music.error : "No server yet");
         add(K_ACTION, I_MSEARCH, "Search servers");
         if (music.feedCount) add(K_ACTION, I_MPODS, "Podcasts");
+        if (tidal.linked()) add(K_ACTION, I_MTIDAL, "Tidal");
         break;
       }
       g_title = music.listTitle;
@@ -272,8 +273,13 @@ static void build(uint8_t s) {
       if (music.depth == 0 && !music.inPods()) {
         add(K_ACTION, I_MFIND, "Search");
         if (music.feedCount) add(K_ACTION, I_MPODS, "Podcasts");
+        if (tidal.linked()) add(K_ACTION, I_MTIDAL, "Tidal");
         add(K_TOGGLE, I_MSHUFFLE, "Shuffle", onOff(music.shuffle));
         add(K_ACTION, I_MSEARCH, "Server", music.serverName);
+      }
+      if (!strcmp(music.listId, "#tdl")) {
+        add(K_ACTION, I_MFIND, "Search");
+        add(K_TOGGLE, I_MSHUFFLE, "Shuffle", onOff(music.shuffle));
       }
       break;
     }
@@ -659,6 +665,7 @@ static void activate(const MItem &it) {
         case I_MSERVER: music.chooseServer(it.index); break;
         case I_MFIND: enter(S_RSEARCH); break;
         case I_MPODS: music.openPods(menu.sel); menu.sel = menu.top = 0; break;
+        case I_MTIDAL: music.openTidal(menu.sel); menu.sel = menu.top = 0; break;
         case I_RGENRE: {
           char q[40];
           snprintf(q, sizeof q, "tag:%s", Genres[it.index][1]);

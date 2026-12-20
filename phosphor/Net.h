@@ -217,7 +217,7 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre
 <label>Add <input id="rn" placeholder="name" style="width:30%"><input id="ru" placeholder="http://..." style="flex:1"><button onclick="rc({add:1,name:$('rn').value,url:$('ru').value})">+</button></label>
 <label>Search radio-browser.info <input id="rq" placeholder="name, e.g. NDR" style="flex:1" onkeydown="if(event.key==='Enter')rsearch()"><button onclick="rsearch()">Search</button></label>
 <div id="found"></div></fieldset>
-<fieldset><legend>Music (DLNA)</legend>
+<fieldset><legend>Music (DLNA, podcasts, Tidal)</legend>
 <div id="mnow" class="k">...</div>
 <label>Track <span><button onclick="mc({op:'prev'})">&#9664;&#9664;</button> <button onclick="mc({op:'pause'})">&#9654; / &#10074;&#10074;</button> <button onclick="mc({op:'next'})">&#9654;&#9654;</button></span></label>
 <label>Seek <span><button onclick="mc({op:'seek',d:-60})">-1 min</button> <button onclick="mc({op:'seek',d:-10})">-10 s</button> <button onclick="mc({op:'seek',d:10})">+10 s</button> <button onclick="mc({op:'seek',d:60})">+1 min</button></span></label>
@@ -230,6 +230,11 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre
 <label>Podcasts <span><button onclick="mc({op:'pods'})">Open</button></span></label>
 <div id="mpods"></div>
 <label>Feed <input id="mfeed" placeholder="https://.../feed.xml (RSS)" style="flex:1"><button onclick="mc({op:'padd',u:$('mfeed').value});$('mfeed').value=''">Add</button></label></fieldset>
+<fieldset><legend>Tidal (experimental)</legend><div id="td" class="k">...</div><div id="tdb"></div>
+<label>FLAC if Tidal gives it (off = AAC 320) <input type="checkbox" id="tdq" onchange="mc({op:'tq',on:this.checked?1:0})"></label>
+<details><summary class="k">Client ID</summary>
+<label>ID <input id="tdid" autocomplete="off" style="flex:1"></label><label>Secret <input id="tdsec" type="password" autocomplete="new-password" style="flex:1"></label>
+<label><span class="k">Unofficial: Tidal's terms do not allow it, and it may stop working any day. Saving logs out. Both empty: forget everything.</span><button onclick="mc({op:'tcred',id:$('tdid').value,sec:$('tdsec').value});$('tdid').value=$('tdsec').value=''">Save</button></label></details></fieldset>
 <fieldset><legend>Alarm and sleep</legend><div id="alarms"></div>
 <label>Sleep timer <span><span id="slp" class="k"></span> <button onclick="ac({sleep:1})">next step</button></span></label>
 <label>Standby <span><button onclick="ac({standby:1})">On</button> <button onclick="ac({standby:0})">Off</button></span></label></fieldset>
@@ -316,6 +321,7 @@ function mshow(m){$('mnow').textContent=m.now?`${m.playing?(m.paused?'paused':'p
 $('msrv').textContent=m.server||'none chosen';$('mshuf').checked=!!m.shuffle;
 $('msrvs').innerHTML=(m.searching?'<div class="k">searching ...</div>':'')+(m.ready?'':m.servers.map((s,i)=>`<label><span>${esc(s)}</span><button onclick="mc({op:'server',i:${i}})">Use</button></label>`).join(''))+(m.error?`<div class="k">${esc(m.error)}</div>`:'');
 $('mpods').innerHTML=(m.adding?'<div class="k">adding the podcast ...</div>':'')+m.pods.map((p,i)=>`<label><span>${esc(p)}</span><button onclick="if(confirm('Remove this podcast?'))mc({op:'pdel',i:${i}})">Remove</button></label>`).join('');
+tshow(m.tidal);
 if(!m.ready&&!m.pod){$('mlist').innerHTML='';return}
 let h=`<div class="k">${m.path.map(esc).join(' / ')}</div>`;
 if(m.depth)h+=`<label><span><button onclick="mc({op:'up'})">&#8592; up</button> <button onclick="mc({op:'home'})">top</button></span></label>`;
@@ -327,6 +333,11 @@ if(m.start>0||m.start+m.list.length<m.total)h+=`<label><span class="k">${m.start
 (m.start>0?`<button onclick="mc({op:'page',d:-1})">&#8592;</button> `:'')+(m.start+m.list.length<m.total?`<button onclick="mc({op:'page',d:1})">&#8594;</button>`:'')+'</span></label>';
 if(!m.list.length)h+='<div class="k">empty</div>'}
 $('mlist').innerHTML=h}
+let tdh='';
+function tshow(t){$('td').textContent=(t.busy?'asking Tidal ...':t.st==0?'no client ID yet':t.st==1?'not logged in':t.st==2?`Open the link, log in at Tidal and allow the device. Code ${t.code}, ${t.left} s left.`:'connected'+(t.fmt?', last track: '+t.fmt:''))+(t.err?'  -  '+t.err:'');
+$('tdq').checked=!!t.flac;
+const h=t.st==1&&!t.busy?`<label><span></span><button onclick="mc({op:'tlogin'})">Log in</button></label>`:t.st==2&&t.link.startsWith('https://link.tidal.com')?`<label><a target="_blank" rel="noopener noreferrer" style="color:#9cf" href="${encodeURI(t.link)}">${esc(t.link)}</a><button onclick="mc({op:'tlogout'})">Cancel</button></label>`:t.st==3?`<label><span><button onclick="mc({op:'tidal'})">Open</button></span><button onclick="if(confirm('Log out of Tidal?'))mc({op:'tlogout'})">Log out</button></label>`:'';
+if(h!=tdh)$('tdb').innerHTML=tdh=h}
 function mpoll(){if(!busy)fetch('/music').then(r=>r.json()).then(mshow).catch(()=>{})}
 function mc(o){fetch('/music',{method:'POST',body:new URLSearchParams(o)}).then(r=>r.json()).then(mshow)}
 const DAYS=['every day','Mon-Fri','Sat-Sun','once'];let aEdit=false;
@@ -606,7 +617,15 @@ struct Net {
     j += ",\"shuffle\":" + String(music.shuffle ? 1 : 0) + ",\"pod\":" + String(music.inPods() ? 1 : 0);
     j += ",\"adding\":" + String(music.feedAdding ? 1 : 0) + ",\"pods\":[";
     for (int i = 0; i < music.feedCount; i++) { if (i) j += ','; j += '"'; jsonEscape(j, music.feeds[i].name); j += '"'; }
-    j += "],\"list\":[";
+    // Never the client ID, its secret or a token: the page has no password.
+    j += "],\"tidal\":{\"st\":" + String(tidal.state) + ",\"busy\":" + String(tidal.busy ? 1 : 0);
+    j += ",\"flac\":" + String(tidal.lossless ? 1 : 0) + ",\"left\":" + String(tidal.codeLeft());
+    j += ",\"code\":\""; jsonEscape(j, tidal.userCode);
+    j += "\",\"link\":\""; jsonEscape(j, tidal.link);
+    j += "\",\"asked\":" + String(tidal.netAsked) + ",\"fails\":" + String(tidal.netFails) + ",\"net\":\""; jsonEscape(j, tidal.net);
+    j += "\",\"fmt\":\""; jsonEscape(j, tidal.lastFormat);
+    j += "\",\"err\":\""; jsonEscape(j, tidal.error);
+    j += "\"},\"list\":[";
     bool tracks = false;
     if (music.lock) xSemaphoreTake(music.lock, portMAX_DELAY);
     for (int i = 0; i < music.count; i++) {
@@ -939,6 +958,15 @@ struct Net {
         else if (op == "pods") music.openPods(0);
         else if (op == "padd") music.addFeed(web->arg("u").c_str());
         else if (op == "pdel") music.removeFeed(i);
+        else if (op == "tidal") { if (tidal.linked()) music.openTidal(0); }
+        else if (op == "tlogin") { if (!tidal.busy) { tidal.busy = true; music.send(Music::M_TLOGIN); } }
+        else if (op == "tlogout") music.send(Music::M_TLOGOUT);
+        else if (op == "tq") tidal.setLossless(web->arg("on").toInt() != 0);
+        else if (op == "tcred") {
+          snprintf(tidal.newId, sizeof tidal.newId, "%s", web->arg("id").c_str());
+          snprintf(tidal.newSecret, sizeof tidal.newSecret, "%s", web->arg("sec").c_str());
+          music.send(Music::M_TCRED);
+        }
         delay(40);   // the music task picks it up (loading, searching)
       }
       web->send(200, "application/json", musicJson());

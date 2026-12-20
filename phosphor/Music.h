@@ -49,6 +49,8 @@ struct MFeed {
   char url[FeedUrlLen];
 };
 
+#include "Tidal.h"
+
 struct Music {
   // The server.
   char ctl[160] = "";               // the ContentDirectory's control URL ("" = none chosen yet)
@@ -96,13 +98,15 @@ struct Music {
   bool haveLast = false;            // a folder played before (the alarm can play it)
 
   QueueHandle_t cmds = nullptr;
-  enum Op : uint8_t { M_SEARCH, M_BROWSE, M_NEXT, M_PREV, M_PLAY, M_ENDED, M_ADDRESS, M_AGAIN, M_RESUME, M_FEEDADD };
+  enum Op : uint8_t { M_SEARCH, M_BROWSE, M_NEXT, M_PREV, M_PLAY, M_ENDED, M_ADDRESS, M_AGAIN, M_RESUME, M_FEEDADD,
+                   M_TCRED, M_TLOGIN, M_TLOGOUT };
   struct Cmd { uint8_t op; int a, b; char s[MusicIdLen]; };
   SemaphoreHandle_t lock = nullptr;
 
   bool ready() const { return ctl[0] != 0; }
-  /** The list shown is the podcasts (or a feed): it needs no server. */
-  bool inPods() const { return !strncmp(listId, "#pod", 4); }
+  /** The list shown is the podcasts or Tidal (or a folder of theirs): it needs no server. */
+  bool inPods() const { return listId[0] == '#'; }
+  bool inTidal() const { return Tidal::isFolder(listId); }
 
   void begin() {
     if (!psramFound()) return;
@@ -114,6 +118,7 @@ struct Music {
     cmds = xQueueCreate(6, sizeof(Cmd));
     if (!list || !q || !found || !feeds || !lock || !cmds) return;
     loadFeeds();
+    tidal.begin();
     Preferences p;
     p.begin("music", true);
     snprintf(ctl, sizeof ctl, "%s", p.getString("ctl", "").c_str());
@@ -145,6 +150,7 @@ struct Music {
   }
   /** The server's top folder. */
   void home() {
+    if (!ready() && inPods()) { if (inTidal()) openTidal(0); else openPods(0); return; }
     depth = 0;
     snprintf(listTitle, sizeof listTitle, "%s", serverName[0] ? serverName : "Music");
     browse("0", 0);
@@ -192,20 +198,25 @@ struct Music {
   void again() { send(M_AGAIN); }
   /** Searches the server: tracks whose title, artist or album contain the words; a folder below this one. */
   void find(const char *words) {
-    if (!ready() || loading || !words[0]) return;
+    bool td = inTidal();
+    if ((!ready() && !td) || loading || !words[0]) return;
     pushCrumb(-1);
     snprintf(listTitle, sizeof listTitle, "\"%s\"", words);
     char id[MusicIdLen];
-    snprintf(id, sizeof id, "?%s", words);
+    snprintf(id, sizeof id, "%s?%s", td ? "#tdl:" : "", words);
     browse(id, 0);
   }
   /** The podcasts (below the server's top folder, or on their own without a server). */
-  void openPods(int menuSel) {
+  void openPods(int menuSel) { openOwn("#pod", "Podcasts", menuSel); }
+  /** Tidal's folders (Tidal.h), in the same places as the podcasts. */
+  void openTidal(int menuSel) { openOwn("#tdl", "Tidal", menuSel); }
+  void openOwn(const char *id, const char *title, int menuSel) {
     if (loading) return;
-    if (ready() && !inPods()) pushCrumb(menuSel);
-    else if (!ready()) depth = 0;
-    snprintf(listTitle, sizeof listTitle, "Podcasts");
-    browse("#pod", 0);
+    if (!ready()) depth = 0;
+    else if (!inPods()) pushCrumb(menuSel);
+    else while (depth > 0 && path[depth - 1].id[0] == '#') depth--;   // from deep inside, or from the other one
+    snprintf(listTitle, sizeof listTitle, "%s", title);
+    browse(id, 0);
   }
   /** A feed by its URL: fetched once for its name, then kept. */
   void addFeed(const char *u) {
@@ -278,6 +289,9 @@ struct Music {
           break;
         case M_RESUME: doResume(c.a != 0); break;
         case M_FEEDADD: doAddFeed(); feedAdding = false; break;
+        case M_TCRED: tidal.takeCredentials(); break;
+        case M_TLOGIN: tidal.login(); tidal.busy = false; break;
+        case M_TLOGOUT: tidal.logout(); break;
       }
       tick();
       if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
@@ -547,6 +561,11 @@ struct Music {
   int browseInto(const char *id, int from, MEntry *out, int max, int &totalOut) {
     if (!strcmp(id, "#pod")) return feedList(from, out, max, totalOut);
     if (!strncmp(id, "#pod:", 5)) return episodes(atoi(id + 5), from, out, max, totalOut);
+    if (Tidal::isFolder(id)) {
+      int n = tidal.browse(id, from, out, max, totalOut);
+      if (n < 0) snprintf(error, sizeof error, "%s", tidal.error);
+      return n;
+    }
     if (!ready()) { snprintf(error, sizeof error, "no server chosen"); return -1; }
     char body[1100];
     if (id[0] == '?') {
@@ -811,10 +830,26 @@ struct Music {
     if (qPos < 0 || qPos >= qCount) return;
     now = q[order[qPos]];
     hasNow = true;
+    String real;                             // Tidal: the address comes now, it would expire in the queue
+    if (Tidal::isTrack(now.url)) {
+      radio.stop();                          // what played must not end meanwhile and count as this one
+#if HAS_RADIO
+      // Its connection closed first: two HTTPS connections at once are tight in the internal RAM.
+      for (int i = 0; i < 60 && radio.dec && radio.dec->isRunning(); i++) delay(50);
+#endif
+      if (!tidal.resolve(now.url, real)) {
+        Serial.printf("[music] %s: %s\n", now.url, tidal.error);
+        snprintf(error, sizeof error, "%s", tidal.error);
+        toast(tidal.error);
+        radio.trackFailed = true;
+        send(M_ENDED);                       // on to the next one; after 3 it stops
+        return;
+      }
+    }
     char t[128];
     if (now.artist[0]) snprintf(t, sizeof t, "%s - %s", now.artist, now.title);
     else snprintf(t, sizeof t, "%s", now.title);
-    radio.playTrack(now.album[0] ? now.album : qTitle, now.url, t, now.durS, from);
+    radio.playTrack(now.album[0] ? now.album : qTitle, now.url, t, now.durS, from, real.c_str());
     lastPos = from;
     resumePos = 0;
     saveState(true, from, true);
@@ -828,6 +863,7 @@ struct Music {
       for (int i = 0; i < 80 && radio.playing && radio.music && !audio.live; i++) delay(100);
       size_t len = 0;
       uint8_t *data = pictures.download(String(now.art), len);
+      for (int i = 0; i < 2 && !data && Tidal::isTrack(now.url); i++) { delay(400); data = pictures.download(String(now.art), len); }
       if (data) pictures.setCover(data, len);
     }
 #endif
@@ -891,6 +927,7 @@ struct Music {
 
   /** Every second: the second that plays to NVS every 30 s; a stop or a pause noted at once. */
   void tick() {
+    tidal.poll();
     if (!hasNow || g_updateAt) return;   // an update stops the radio: it plays again after the restart
     bool active = radio.music && radio.playing && !radio.paused && radio.source == SRC_RADIO && !strcmp(radio.url, now.url);
     if (active) {

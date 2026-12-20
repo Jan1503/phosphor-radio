@@ -47,19 +47,23 @@ static volatile int32_t g_seekPreview = -1;
 // runs at only 1.5 to 3 times the speed (MP3 decoding is most of the CPU), so the board serves the file to
 // its own decoder: the decoder asks http://127.0.0.1:5081/t.mp3, this asks the server for the file from the
 // byte where that second starts (HTTP Range; a server without ranges: read and dropped), with the few
-// header bytes a codec needs in front (FLAC: "fLaC" and its STREAMINFO; WAV: its header). MP3, FLAC and
-// WAV; the others (M4A, OGG) fall back to decoding ahead.
+// header bytes a codec needs in front (FLAC: "fLaC" and its STREAMINFO; WAV: its header; M4A: all up to its
+// sound, whose table says where each AAC frame starts). The others (OGG) fall back to decoding ahead.
 // The byte for a second: the audio's start plus its share of the rest (the length from the media server or
 // the feed); without a length the bitrate the decoder found.
 struct RangeProxy {
-  enum Kind : uint8_t { K_NONE, K_MP3, K_FLAC, K_WAV };
+  enum Kind : uint8_t { K_NONE, K_MP3, K_FLAC, K_WAV, K_M4A };
   static const uint16_t Port = 5081;
   WiFiServer *server = nullptr;
-  char src[TrackUrlLen] = "";       // the file (redirects already followed)
+  static const size_t SrcLen = 2048;
+  char *src = nullptr;              // the file (redirects already followed); PSRAM
   uint32_t offset = 0;              // the byte to start at
   uint8_t prefix[128];
   size_t prefixLen = 0;
+  uint8_t *moov = nullptr;          // M4A: the prefix (PSRAM), instead of the small one
+  static const size_t MoovMax = 2 * 1024 * 1024;
   const char *ctype = "audio/mpeg";
+  volatile bool serving = false;    // serve() runs (it reads the prefix)
   volatile uint32_t gen = 0;        // counts up per seek: the session before ends
   char why[48] = "";
 
@@ -74,12 +78,14 @@ struct RangeProxy {
     if (!strcmp(ext, "mp3") || !strcasecmp(codec, "MP3")) return K_MP3;
     if (!strcmp(ext, "flac") || !strcasecmp(codec, "FLAC")) return K_FLAC;
     if (!strcmp(ext, "wav") || !strcasecmp(codec, "WAV")) return K_WAV;
+    if (!strcmp(ext, "m4a") || !strcmp(ext, "mp4") || !strcasecmp(codec, "M4A")) return K_M4A;
     return K_NONE;
   }
 
   /** One GET with a Range; follows redirects (u becomes where the file is). Returns the open request. */
   int open(HTTPClient &http, WiFiClient &plain, WiFiClientSecure &secure, String &u, uint32_t from, int32_t to) {
-    for (int hop = 0; hop < 6; hop++) {
+    int lost = 0;
+    for (int hop = 0; hop < 10; hop++) {
       bool tls = u.startsWith("https://");
       if (tls) secure.setInsecure();
       http.setTimeout(8000);
@@ -105,9 +111,85 @@ struct RangeProxy {
         u = loc;
         continue;
       }
+      if (code < 0 && ++lost < 6) { http.end(); delay(300); continue; }   // some servers drop a connection at once
       return code;
     }
     return -1;
+  }
+
+  static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+  /** The content of the first box "name" in [p, end); its end into boxEnd. nullptr: not there. */
+  static const uint8_t *box(const uint8_t *p, const uint8_t *end, const char *name, const uint8_t *&boxEnd) {
+    while (p + 8 <= end) {
+      uint32_t n = be32(p);
+      if (n < 8 || n > (size_t)(end - p)) return nullptr;
+      if (!memcmp(p + 4, name, 4)) { boxEnd = p + n; return p + 8; }
+      p += n;
+    }
+    return nullptr;
+  }
+
+  /**
+   * M4A with its table (moov) in front: the header up to the sound as the prefix, offset = the AAC frame at
+   * second s. false: why says so.
+   */
+  bool m4aAt(String &u, uint32_t s, uint32_t &total) {
+    uint8_t h[16];
+    uint32_t at = 0, mdat = 0;
+    bool haveMoov = false;
+    for (int i = 0; i < 8 && !mdat; i++) {
+      if (!readAt(u, at, h, 8, total)) return false;
+      uint32_t n = be32(h);
+      if (!memcmp(h + 4, "mdat", 4)) { mdat = at; break; }
+      if (i == 0 && memcmp(h + 4, "ftyp", 4)) { snprintf(why, sizeof why, "not M4A"); return false; }
+      if (!memcmp(h + 4, "moov", 4)) haveMoov = true;
+      if (n < 8 || n > MoovMax || at + n > MoovMax) { snprintf(why, sizeof why, "M4A header too long"); return false; }
+      at += n;
+    }
+    if (!mdat || !haveMoov) { snprintf(why, sizeof why, "M4A table not in front"); return false; }
+    uint8_t *b = (uint8_t *)heap_caps_malloc(mdat + 16, MALLOC_CAP_SPIRAM);
+    if (!b) { snprintf(why, sizeof why, "no memory"); return false; }
+    if (!readAt(u, 0, b, mdat + 16, total)) { free(b); return false; }
+    uint32_t mdatSize = be32(b + mdat);
+    const uint8_t *e = b + mdat, *c, *t, *stblEnd;
+    uint32_t scale = 0, delta = 0, frames = 0, start = 0;
+    const uint8_t *sizes = nullptr;
+    if ((c = box(b, e, "moov", e)) && (c = box(c, e, "trak", e)) && (c = box(c, e, "mdia", e))) {
+      const uint8_t *x = e;
+      if ((t = box(c, e, "mdhd", x)) && x - t >= 24) scale = be32(t + (t[0] == 1 ? 20 : 12));
+      if ((c = box(c, e, "minf", e)) && (c = box(c, e, "stbl", stblEnd))) {
+        if ((t = box(c, stblEnd, "stts", x)) && x - t >= 16) delta = be32(t + 12);
+        if ((t = box(c, stblEnd, "stco", x)) && x - t >= 12) start = be32(t + 8);
+        if ((t = box(c, stblEnd, "stsz", x)) && x - t >= 12 && be32(t + 4) == 0) {
+          frames = be32(t + 8);
+          if (frames <= (size_t)(x - t - 12) / 4) sizes = t + 12;
+        }
+      }
+    }
+    if (!sizes || !scale || !delta || start < mdat + 8 || start > mdat + 16) {
+      free(b);
+      snprintf(why, sizeof why, "M4A table not readable");
+      return false;
+    }
+    uint32_t want = (uint32_t)((uint64_t)s * scale / delta);
+    uint64_t before = 0, all = 0;
+    for (uint32_t i = 0; i < frames; i++) {
+      uint32_t n = be32(sizes + 4 * i);
+      if (i < want) before += n;
+      all += n;
+    }
+    // One sound track in one piece, or the frames are not where the sum says.
+    if (want >= frames || mdatSize < 8 || start + all != (uint64_t)mdat + mdatSize || start + all > total) {
+      free(b);
+      snprintf(why, sizeof why, want >= frames ? "past the end" : "M4A not in one piece");
+      return false;
+    }
+    uint32_t left = (uint32_t)(all - before) + (start - mdat);
+    for (int k = 0; k < 4; k++) b[mdat + k] = left >> (24 - 8 * k);
+    moov = b;
+    prefixLen = start;
+    offset = start + (uint32_t)before;
+    return true;
   }
 
   /** Bytes [from, from + n) of the file into out; the file's size into total. false: not read. */
@@ -160,11 +242,15 @@ struct RangeProxy {
         return nullptr;
       }
     }
+    if (!src) src = (char *)heap_caps_calloc(1, SrcLen, MALLOC_CAP_SPIRAM);
+    if (!src) { snprintf(why, sizeof why, "no memory"); return nullptr; }
     gen++;                                                 // the session before stops
     String u = url;
     uint32_t total = 0, start = 0;
     uint8_t h[64];
     prefixLen = 0;
+    // serve() may still send the old prefix: a moment for it to see the new gen.
+    if (moov) { for (int i = 0; i < 100 && serving; i++) delay(20); if (serving) { snprintf(why, sizeof why, "busy"); return nullptr; } free(moov); moov = nullptr; }
     if (kind == K_MP3) {
       ctype = "audio/mpeg";
       if (!readAt(u, 0, h, 10, total)) return nullptr;
@@ -186,6 +272,9 @@ struct RangeProxy {
         if (b[0] & 0x80) break;
       }
       start = at;
+    } else if (kind == K_M4A) {
+      ctype = "audio/mp4";
+      if (!m4aAt(u, s, total)) return nullptr;
     } else {
       ctype = "audio/wav";
       if (!readAt(u, 0, h, 64, total) || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) { if (!why[0]) snprintf(why, sizeof why, "not WAV"); return nullptr; }
@@ -204,13 +293,13 @@ struct RangeProxy {
       memcpy(prefix + d + 4, &left, 4);
       offset = start + off;
     }
-    if (kind != K_WAV) {
+    if (kind != K_WAV && kind != K_M4A) {
       if (!dur || !total || total <= start) { snprintf(why, sizeof why, "length not known"); return nullptr; }
       offset = start + (uint32_t)((uint64_t)(total - start) * min(s, dur) / dur);
     }
     if (offset >= total) { snprintf(why, sizeof why, "past the end"); return nullptr; }
-    snprintf(src, sizeof src, "%s", u.c_str());
-    snprintf(local, sizeof local, "http://127.0.0.1:%u/t.%s", Port, kind == K_MP3 ? "mp3" : kind == K_FLAC ? "flac" : "wav");
+    snprintf(src, SrcLen, "%s", u.c_str());
+    snprintf(local, sizeof local, "http://127.0.0.1:%u/t.%s", Port, kind == K_MP3 ? "mp3" : kind == K_FLAC ? "flac" : kind == K_M4A ? "m4a" : "wav");
     Serial.printf("[seek] %lu s = byte %lu of %lu\n", (unsigned long)s, (unsigned long)offset, (unsigned long)total);
     return local;
   }
@@ -219,7 +308,9 @@ struct RangeProxy {
     for (;;) {
       WiFiClient c = server->accept();
       if (!c) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+      serving = true;
       serve(c);
+      serving = false;
       c.stop();
     }
   }
@@ -269,7 +360,7 @@ struct RangeProxy {
     int hl = snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
                       ctype, (unsigned long)(size + prefixLen));
     int fd = c.fd();
-    if (!sendAll(fd, (const uint8_t *)head, hl, myGen) || !sendAll(fd, prefix, prefixLen, myGen)) { http.end(); return; }
+    if (!sendAll(fd, (const uint8_t *)head, hl, myGen) || !sendAll(fd, moov ? moov : prefix, prefixLen, myGen)) { http.end(); return; }
     uint8_t buf[2048];
     uint32_t last = millis();
     while (gen == myGen && (s->connected() || s->available())) {
@@ -320,6 +411,9 @@ struct Radio {
   bool trackLive = false, endReported = false;
   uint32_t endedAt = 0;
   char nextTitle[128] = "";
+  // Where the track really is when url is only its name ("tidal:<id>"): a long, signed address. PSRAM.
+  static const size_t DirectLen = 2048;
+  char *direct = nullptr;
   uint32_t trackDur = 0;               // the server's length (s); 0: the decoder's
   uint32_t trackBps = 0;               // a seek: the bitrate found (for the byte, without a length)
   volatile uint32_t posS = 0, durS = 0;
@@ -328,6 +422,10 @@ struct Radio {
   // know, the decoder runs ahead without a sound until it reaches skipTo (s after posBase; -1 = not).
   volatile int32_t skipTo = -1;
   uint32_t trackFrom = 0;              // where the next track starts (s), resuming
+  // Sound decoded since the track began, counted here: the library takes AAC's and OGG's time from the clock,
+  // so running ahead to a second took as long as playing it.
+  volatile uint32_t decFrames = 0, decRate = 44100;
+  uint32_t decodedS() const { return decFrames / decRate; }
   uint32_t posBase = 0;                // started in the middle (through the RangeProxy): its second
   volatile uint32_t seekTarget = 0;
 
@@ -461,8 +559,10 @@ struct Radio {
     send(C_PLAY, name, u);
   }
   /** A track (a file) from the music library; title = "Artist - Title", dur = its length if known. */
-  void playTrack(const char *album, const char *u, const char *title, uint32_t dur, uint32_t from = 0) {
+  void playTrack(const char *album, const char *u, const char *title, uint32_t dur, uint32_t from = 0,
+                 const char *real = "") {
     if (!available) return;
+    if (direct) snprintf(direct, DirectLen, "%s", real);
     snprintf(nextTitle, sizeof nextTitle, "%s", title);
     trackDur = dur;
     trackFrom = from;
@@ -544,6 +644,7 @@ struct Radio {
     available = HAS_RADIO && psramFound();
     if (!available) return;
     found = (Station *)ps_malloc(sizeof(Station) * FoundMax);
+    direct = (char *)heap_caps_calloc(1, DirectLen, MALLOC_CAP_SPIRAM);
     queue = xQueueCreate(6, sizeof(Cmd));
     // 12 KB: HTTPS (mbedTLS) runs in here when a station is on https.
     // The network side (HTTP, TLS) on CPU 0 with Wi-Fi; the decoder runs on CPU 1 (run()).
@@ -573,8 +674,8 @@ struct Radio {
       if (dec->isRunning()) {
         snprintf(codec, sizeof codec, "%s", dec->getCodecname());
         bitrate = dec->getBitRate() / 1000;
-        if (music && !(skipTo >= 0 && dec->getAudioCurrentTime() == 0)) {
-          posS = posBase + dec->getAudioCurrentTime();
+        if (music && !(skipTo >= 0 && decodedS() == 0)) {
+          posS = posBase + decodedS();
           // The server's length if it gave one (the decoder's guess wanders, and through the RangeProxy it
           // sees only the rest).
           uint32_t d = dec->getAudioFileDuration();
@@ -599,7 +700,7 @@ struct Radio {
         uint32_t s = seekTarget;
         bool direct = RangeProxy::kindOf(url, codec) != RangeProxy::K_NONE;
         if (!direct && paused && dec->pauseResume()) paused = false;
-        if (!direct && dec->isRunning() && s >= posBase + dec->getAudioCurrentTime()) {
+        if (!direct && dec->isRunning() && s >= posBase + decodedS()) {
           skipTo = s - posBase;             // ahead: the decoder runs there
         } else {
           // Back (or it had ended): from the start, running ahead to s.
@@ -633,7 +734,8 @@ struct Radio {
 
   void connect(const char *name, const char *u, bool track = false) {
     const char *via = nullptr;   // where the decoder gets it (the RangeProxy), if not from url
-    uint8_t kind = RangeProxy::kindOf(u, !strcmp(u, url) ? codec : "");   // before codec is cleared
+    const bool named = track && direct && direct[0];   // url is the name only, direct the address
+    uint8_t kind = RangeProxy::kindOf(named ? direct : u, !strcmp(u, url) ? codec : "");   // before codec is cleared
     if (!track && (strcmp(u, url) != 0 || !audio.live)) tunedAt = millis();   // a new station (not a reconnect)
     audio.pushAbort = true;
     dec->stopSong();
@@ -663,7 +765,7 @@ struct Radio {
       skipTo = -1;
       if (trackFrom > 0) {
         // In the middle: through the RangeProxy, else the decoder runs there from the start.
-        via = rangeProxy.prepare(url, kind, trackFrom, trackDur, trackBps);
+        via = rangeProxy.prepare(named ? direct : url, kind, trackFrom, trackDur, trackBps);
         if (via) posBase = trackFrom;
         else {
           skipTo = trackFrom;
@@ -679,7 +781,14 @@ struct Radio {
       pushRecent(station, url);
     }
     Serial.printf("[radio] %s %s\n", station, url);
-    if (!dec->connecttohost(via ? via : url)) {
+    decFrames = 0;
+    bool ok = false;
+    // A track is not asked for again later, as a station is: some servers drop a connection at once.
+    for (int i = 0; i < (track ? 6 : 1) && !ok; i++) {
+      if (i) delay(300);
+      ok = dec->connecttohost(via ? via : named ? direct : url);
+    }
+    if (!ok) {
       snprintf(error, sizeof error, "cannot connect");
       connecting = false;
       retryAt = millis() + 5000;
@@ -880,12 +989,14 @@ static Radio radio;
 void audio_process_i2s(int16_t *outBuff, uint16_t validSamples, uint8_t bitsPerSample, uint8_t channels, bool *continueI2S) {
   *continueI2S = false;                     // never to the library's own I2S
   if (radio.source != SRC_RADIO || !radio.playing) return;
+  uint32_t sr = radio.dec ? radio.dec->getSampleRate() : 44100;
+  if (sr >= 8000) radio.decRate = sr;
+  radio.decFrames = radio.decFrames + validSamples;
   // Seeking: no sound until the decoder is where it should be.
   if (radio.skipTo >= 0) {
-    if (radio.dec && radio.dec->getAudioCurrentTime() < (uint32_t)radio.skipTo) return;
+    if (radio.decodedS() < (uint32_t)radio.skipTo) return;
     radio.skipTo = -1;
   }
-  uint32_t sr = radio.dec ? radio.dec->getSampleRate() : 44100;
   if (sr >= 8000 && sr != audio.wantRate) audio.switchSource(true, sr);
   audio.pushFrames(outBuff, validSamples);   // stereo s16 (the library makes mono stereo)
 }

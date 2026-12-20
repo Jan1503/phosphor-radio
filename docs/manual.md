@@ -240,9 +240,9 @@ top folder. While a track plays: click = pause / go on, press + turn = next / pr
 a folder it stops (in order, the folder's next page plays on).
 
 **Seeking:** pause, turn (10 s a detent, a minute when turned quickly; the bar shows where), click: it
-goes on from there. On the web page: -1 min, -10 s, +10 s, +1 min. MP3, FLAC and WAV jump at once (the
-board asks the server for the file from that byte, HTTP Range); M4A and OGG are decoded up to there, a few
-times faster than they play.
+goes on from there. On the web page: -1 min, -10 s, +10 s, +1 min. MP3, FLAC, WAV and M4A jump at once
+(the board asks the server for the file from that byte, HTTP Range); OGG, and an M4A without its table in front, are
+decoded up to there, a few times faster than they play.
 
 **Goes on where it was:** what plays is noted every 30 s (the folder, the track, the second). After a power
 cut, a reset or an update the track goes on there by itself (not after a crash: then it waits for a click).
@@ -265,6 +265,29 @@ WMA do not; a track that will not play is skipped, after three in a row it stops
 `server&i=`, `home`, `open&i=`, `up`, `page&d=-1|1`, `play&i=`, `all` (`&sh=1` shuffled), `next`, `prev`,
 `pause`, `shuffle&on=0|1`, `find&q=words`, `seek&d=±seconds`, `pods` (open the podcasts), `padd&u=feed URL`,
 `pdel&i=`.
+
+## Tidal (N16R8 only, experimental, not supported)
+
+With a Tidal subscription the board plays straight from Tidal: your tracks, albums, playlists and artists, and a
+search. **This is unofficial.** Tidal's [developer terms](https://developer.tidal.com/documentation/guidelines/guidelines-developer-terms)
+keep full tracks to its own players and let Tidal close accounts, and it may stop working any day. It is off until
+you set it up, at your own risk and without support; this project has no connection with Tidal.
+
+1. Web page, "Tidal (experimental)", "Client ID": enter an ID and its secret, Save. None comes with the firmware
+   or this repository; for the unofficial interface see [python-tidal](https://github.com/EbbLabs/python-tidal).
+   An ID registered at Tidal's developer portal is reported to be refused when playing.
+2. "Log in": open the link, log in on Tidal's own page and allow the device. Your password never comes to the board.
+3. Menu, Music, "Tidal", or "Open" on the web page. "Search" there looks for tracks.
+
+| | |
+|---|---|
+| Sound | FLAC 16 bit / 44.1 kHz if Tidal gives it as one file, else AAC 320 kbit/s (all we got in our tests); the page shows what the last track came as |
+| Seeking | goes on there after 5 to 7 seconds. Browsing Tidal after that can cause short dropouts: memory is tight then |
+| Not there | hi-res (it comes in pieces), copy-protected streams, downloads |
+| Kept on the board | client ID, secret and Tidal's token, unencrypted in its flash; the web page never shows them. "Log out" removes the token, saving an empty ID everything |
+
+The page itself is plain HTTP without a password, so enter the ID in your own network only. If Tidal asks for a pause
+(HTTP 429, or its abuse check) the board sends nothing until the pause is over.
 
 ## AirPlay (N16R8 only)
 
