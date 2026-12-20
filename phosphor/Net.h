@@ -266,9 +266,12 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre
 <fieldset><legend>Rotary encoder</legend>
 <label>Steps per detent <select id="encs"><option>1</option><option>2</option><option>4</option></select></label>
 <label>Reverse <input type="checkbox" id="encr"></label></fieldset>
-<fieldset><legend>Wi-Fi</legend><label>Network <select id="ssid" style="flex:1"></select>
-<button onclick="scan()">Scan</button></label><label>Password <input type="password" id="pass" style="flex:1"></label>
-<button onclick="wifi()">Connect and restart</button></fieldset>
+<fieldset><legend>Wi-Fi</legend><div id="nets" class="k">...</div>
+<label>Network <input id="ssid" list="ssids" maxlength="32" style="flex:1"><datalist id="ssids"></datalist>
+<button onclick="scan()">Scan</button></label><div id="scanned"></div>
+<label>Password <input type="password" id="pass" maxlength="64" autocomplete="new-password" style="flex:1"></label>
+<button onclick="wifi(0)">Connect and restart</button> <button onclick="wifi(1)">Only remember</button>
+<div id="sgn" class="k"></div></fieldset>
 <fieldset><legend>System</legend><label>Name <input id="name" placeholder="phosphor-xxxx"></label>
 <label>Firmware <input type="file" id="fw" accept=".bin"><button onclick="upd()">Update</button></label>
 <button onclick="fetch('/reboot',{method:'POST'})">Restart</button> <span class="k" id="msg"></span></fieldset>
@@ -292,11 +295,19 @@ $('vol').oninput=e=>set('vol',e.target.value);$('mute').onchange=e=>set('mute',e
 for(const k of['cush','vfdb','vfdk','encs','name','dupms','scmin','anim','animaft','wxplace','bass','bassf','treble'])$(k).onchange=e=>set(k,e.target.value);
 $('view').onchange=e=>fetch('/view?n='+e.target.value,{method:'POST'});
 for(const k of['vfd','encr','stereo','speaker','bg','night','logos'])$(k).onchange=e=>set(k,e.target.checked?1:0);
-function scan(){$('msg').textContent='scanning...';fetch('/scan').then(r=>r.json()).then(l=>{$('ssid').innerHTML='';
-for(const n of l){const o=document.createElement('option');o.value=n.ssid;o.textContent=`${n.ssid} (${n.rssi} dBm${n.lock?', locked':''})`;$('ssid').appendChild(o)}
-$('msg').textContent=''})}
-function wifi(){const b=new URLSearchParams({ssid:$('ssid').value,pass:$('pass').value});
-fetch('/wifi',{method:'POST',body:b}).then(()=>$('msg').textContent='restarting, find it in your network')}
+function scan(){$('scanned').textContent='scanning...';fetch('/scan').then(r=>r.json()).then(l=>{$('ssids').innerHTML='';$('scanned').innerHTML='';
+const seen={};for(const n of l.sort((a,b)=>b.rssi-a.rssi)){if(!n.ssid||seen[n.ssid])continue;seen[n.ssid]=1;
+const o=document.createElement('option');o.value=n.ssid;$('ssids').appendChild(o);
+const b=document.createElement('button');b.textContent=`${n.ssid} (${n.rssi} dBm${n.lock?'':', open'})`;b.onclick=()=>{$('ssid').value=n.ssid;$('pass').focus()};
+$('scanned').appendChild(b);$('scanned').append(' ')}}).catch(()=>$('scanned').textContent='no answer, try again')}
+function wifi(k){const b=new URLSearchParams({ssid:$('ssid').value,pass:$('pass').value});if(k)b.append('keep',1);
+fetch('/wifi',{method:'POST',body:b}).then(r=>r.text()).then(t=>{$('scanned').textContent=t;$('pass').value='';npoll()})}
+function nc(o){fetch('/nets',{method:'POST',body:new URLSearchParams(o)}).then(r=>r.json()).then(nshow)}
+function nshow(d){$('nets').innerHTML=d.nets.map((n,i)=>`<label><span style="color:#ddd">${esc(n.ssid)} <span class="k">${n.ssid==d.now?'connected':''}${n.lock?'':' open'}${n.page?' sign-in page':''}</span></span><span>`+
+(i?`<button onclick="nc({first:${i}})">First</button> `:'')+(d.nets.length>1?`<button onclick="nc({del:${i}})">Remove</button>`:'')+`</span></label>`).join('')||'none yet';
+$('sgn').innerHTML=d.signin?`Sign-in: join <b>${esc(d.ap)}</b> with a phone (password on the display) and accept the network's page. ${d.phones} connected. <button onclick="nc({signin:0})">Close</button>`
+:d.now?(d.internet==2?'This network wants a sign-in. ':'')+`<button onclick="nc({signin:1})">Sign-in page by phone</button>`:''}
+function npoll(){if(!busy)fetch('/nets').then(r=>r.json()).then(nshow).catch(()=>{})}
 function upd(){const f=$('fw').files[0];if(!f)return;busy=true;$('msg').textContent='uploading...';const d=new FormData();d.append('fw',f);
 fetch('/upload',{method:'POST',body:d}).then(r=>r.text()).then(t=>{$('msg').textContent=t;setTimeout(()=>{busy=false},8000)})}
 function esc(t){return String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
@@ -355,7 +366,7 @@ function apoll(){if(!busy)fetch('/alarm').then(r=>r.json()).then(ashow).catch(()
 function ac(o){fetch('/alarm',{method:'POST',body:new URLSearchParams(o)}).then(r=>r.json()).then(ashow)}
 function hpoll(){if(!busy)fetch('/history').then(r=>r.json()).then(l=>{$('songs').innerHTML=l.length?l.map(x=>
 `<div>${esc(x.time)} <span style="color:#ddd">${esc(x.title)}</span> <span class="k">${esc(x.from)}</span></div>`).join(''):'nothing yet'}).catch(()=>{})}
-hpoll();setInterval(hpoll,10000);
+hpoll();setInterval(hpoll,10000);npoll();setInterval(npoll,5000);
 apoll();setInterval(apoll,3000);
 rpoll();setInterval(rpoll,2000);
 mpoll();setInterval(mpoll,2000);
@@ -399,7 +410,10 @@ struct Net {
       }
     });
     startedAt = millis();
-    if (forceSetup || cfg.ssid.isEmpty()) startAp(false);
+    wlan.load();
+    wlan.begin();
+    wlan.setup = forceSetup;
+    if (forceSetup || !wlan.count) startAp(false);
     else {
       WiFi.mode(WIFI_STA);
       WiFi.setSleep(false);              // power save adds 100+ ms gaps: the main reason for dropouts
@@ -413,8 +427,10 @@ struct Net {
       // starting at channel 1: with the house's access points on 1, 6 and 11 that was a far one at -85 dBm.
       WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
       WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
-      WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
-      Serial.printf("[net] connecting to %s\n", cfg.ssid.c_str());
+      // Several networks: Wlan::seek() looks which one is there (from loop()).
+      cfg.ssid = wlan.nets[0].ssid;
+      cfg.pass = wlan.nets[0].pass;
+      if (wlan.count == 1) Wlan::join(cfg.ssid.c_str(), cfg.pass.c_str());
     }
     udp.listen(7779);
     udp.onPacket([this](AsyncUDPPacket &p) { onPacket(p); });
@@ -660,6 +676,7 @@ struct Net {
     j += "\",\"codec\":\""; jsonEscape(j, radio.codec);
     j += "\",\"error\":\""; jsonEscape(j, radio.error);
     j += "\",\"bitrate\":" + String(radio.bitrate) + ",\"rate\":" + String(audio.rate);
+    j += ",\"derr\":" + String(radio.decErrors) + ",\"again\":" + String(Radio::reopened());
     j += ",\"fav\":" + String(radio.favIndex) + ",\"favs\":[";
     for (int i = 0; i < radio.favCount; i++) {
       if (i) j += ',';
@@ -1047,11 +1064,40 @@ struct Net {
       web->send(200, "application/json", statusJson());
     });
     web->on("/wifi", HTTP_POST, [this]() {
-      cfg.ssid = web->arg("ssid");
-      cfg.pass = web->arg("pass");
+      // ssid=&pass= (restart, unless keep=1: only remembered, after the others).
+      String n = web->arg("ssid"), pw = web->arg("pass");
+      bool keep = web->hasArg("keep");
+      int i = wlan.find(n.c_str());
+      if (!pw.length() && i >= 0) pw = wlan.nets[i].pass;   // known: its password stays
+      if (!n.length() || n.length() > 32 || pw.length() > 64 || (pw.length() && pw.length() < 8)) {
+        web->send(400, "text/plain", "a name of up to 32 signs, a password of 8 to 64 (or none)");
+        return;
+      }
+      wlan.add(n.c_str(), pw.c_str(), !keep);
+      if (keep) { web->send(200, "text/plain", "remembered"); return; }
+      cfg.ssid = n;
+      cfg.pass = pw;
       saveSettings();
       web->send(200, "text/plain", "saved, restarting");
       restartNow();
+    });
+    // The known networks (never a password); POST del=<i>, first=<i>, signin=0|1.
+    web->on("/nets", HTTP_ANY, [this]() {
+      if (web->method() == HTTP_POST) {
+        if (web->hasArg("del")) wlan.remove(web->arg("del").toInt());
+        if (web->hasArg("first")) wlan.toFront(web->arg("first").toInt());
+        if (web->hasArg("signin")) { if (web->arg("signin").toInt()) wlan.startRelay(true); else wlan.stopRelay(); }
+      }
+      String j = "{\"now\":\""; jsonEscape(j, WiFi.status() == WL_CONNECTED ? cfg.ssid.c_str() : "");
+      j += "\",\"internet\":" + String(wlan.internet) + ",\"signin\":" + String(wlan.relay ? 1 : 0) + ",\"ap\":\"" + String(g_apName) +
+           "\",\"phones\":" + String(wlan.relay ? WiFi.softAPgetStationNum() : 0) + ",\"nets\":[";
+      for (int i = 0; i < wlan.count; i++) {
+        if (i) j += ',';
+        j += "{\"ssid\":\""; jsonEscape(j, wlan.nets[i].ssid);
+        j += "\",\"lock\":" + String(wlan.nets[i].pass[0] ? 1 : 0) + ",\"page\":" + String(wlan.nets[i].portal) + "}";
+      }
+      j += "]}";
+      web->send(200, "application/json", j);
     });
     web->on("/reboot", HTTP_POST, [this]() { web->send(200, "text/plain", "restarting"); restartNow(); });
     // curl -H "Expect:" --data-binary @fw.bin http://<ip>:5000/update  (raw body)
@@ -1152,7 +1198,7 @@ struct Net {
   void roam(uint32_t now) {
     static uint32_t weakSince = 0, lastScan = 0, connectedAt = 0;
     static bool scanning = false, firstLook = false;
-    if (g_apMode || WiFi.status() != WL_CONNECTED) { weakSince = 0; connectedAt = 0; return; }
+    if (g_apMode || wlan.relay || WiFi.status() != WL_CONNECTED) { weakSince = 0; connectedAt = 0; return; }
     if (!connectedAt) { connectedAt = now; firstLook = true; }
     if (scanning) {
       int n = WiFi.scanComplete();
@@ -1184,7 +1230,10 @@ struct Net {
     if (rssi == 0 || rssi >= -45) { weakSince = 0; firstLook = false; return; }
     bool look = false;
     if (firstLook && now - connectedAt > 20000) { firstLook = false; look = true; }
-    if (troubleAt && now - troubleAt < 3000 && (!lastScan || now - lastScan > 120000)) look = true;
+    // The radio holds seconds of sound and gives a short gap at each start or seek: with a fair link that is no
+    // reason, and the scan itself kept the network away for seconds (a seek took 15 s instead of 2).
+    bool fair = radio.source == SRC_RADIO && rssi >= -60;
+    if (!fair && troubleAt && now - troubleAt < 3000 && (!lastScan || now - lastScan > 120000)) look = true;
     if (rssi < -65) {
       if (!weakSince) weakSince = now;
       if (now - weakSince > 15000 && (!lastScan || now - lastScan > 300000)) look = true;
@@ -1257,6 +1306,12 @@ struct Net {
       startWeb(80);
     }
 
+    // Set-up by hand and no phone came for 5 minutes: back to the known networks.
+    static uint32_t phoneAt = 0;
+    if (WiFi.softAPgetStationNum() > 0) phoneAt = now;
+    if (wlan.setup && wlan.count && now - phoneAt > 5 * 60000u) restartNow();
+    wlan.seek(now, everConnected);
+    wlan.watch(now);
     roam(now);
 
     if (now - feedbackAt >= 100) {

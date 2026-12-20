@@ -6,7 +6,7 @@
   Display    Noritake GU128X64-800B VFD (serial, software clock): now playing with cover or
              station logo, views (spectrum, VU, ...), animations, clocks with the weather. Burn-in aware.
   Control    one rotary encoder: turn = volume, click = play/pause, hold = menu (carousel).
-  Network    Wi-Fi (2.4 GHz). Without saved Wi-Fi (or BOOT held at start) the board opens
+  Network    Wi-Fi (2.4 GHz). Without saved Wi-Fi (or the knob or BOOT held at start) the board opens
              "phosphor-XXXX"; its page at 192.168.4.1 sets it. Web page and /status on port 5000,
              update with  curl -H "Expect:" --data-binary @phosphor.ino.bin http://<ip>:5000/update
 
@@ -30,7 +30,7 @@
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 
-#define FW_VERSION "0.14.2"
+#define FW_VERSION "0.15.0"
 #define PRODUCT "Phosphor"
 
 #include "Board.h"
@@ -259,7 +259,7 @@ static volatile bool g_animShown = false;
 static uint32_t g_volumeShownAt = 0;
 
 // Defined further down (Menu.h, Net.h), used by the display.
-static bool menuDraw(uint32_t now);
+static bool menuDraw(uint32_t now); static bool menuIsOpen();
 static void drawToast(uint32_t now);
 static void sendWallSpectrum();
 static void toast(const char *text);
@@ -277,6 +277,7 @@ static void uiEvent(Ev e, int d);
 #include "AirPlay.h"
 #include "Music.h"
 #include "Alarm.h"
+#include "Wlan.h"
 #include "Vfd.h"
 #include "Net.h"
 #include "Menu.h"
@@ -359,6 +360,7 @@ static void handleSerial() {
       int s2 = arg.indexOf(' ');
       cfg.ssid = s2 > 0 ? arg.substring(0, s2) : arg;
       cfg.pass = s2 > 0 ? arg.substring(s2 + 1) : "";
+      wlan.add(cfg.ssid.c_str(), cfg.pass.c_str());
       saveSettings();
       Serial.println("[spk] Wi-Fi saved, restarting");
       restartNow();
@@ -431,11 +433,13 @@ void setup() {
   audio.begin();
   input.begin();
 
-  // BOOT held for 3 s at start: Wi-Fi set-up even with saved Wi-Fi.
-  bool forceSetup = false;
-  if (digitalRead(PIN_BOOT) == LOW) {
+  // The knob (or BOOT) held for 3 s at start, or "New, by phone" in the menu: Wi-Fi set-up even with saved Wi-Fi.
+  bool forceSetup = g_setupOnce == SetupMagic;
+  g_setupOnce = 0;
+  auto held = [] { return digitalRead(PIN_ENC_SW) == LOW || digitalRead(PIN_BOOT) == LOW; };
+  if (!forceSetup && held()) {
     uint32_t t0 = millis();
-    while (digitalRead(PIN_BOOT) == LOW && millis() - t0 < 3000) delay(10);
+    while (held() && millis() - t0 < 3000) delay(10);
     forceSetup = millis() - t0 >= 3000;
   }
   net.begin(forceSetup);

@@ -114,9 +114,12 @@ one before.
 
 ## First start
 
-Without saved Wi-Fi (or with BOOT held for 3 s at start) Phosphor opens the access point `phosphor-xxxx`.
+Without saved Wi-Fi (or with the knob held for 3 s at start, or by the menu: Setup, "Wi-Fi network") Phosphor opens the access point `phosphor-xxxx`.
 Join it with a phone; the page at http://192.168.4.1 saves your network. Then open `http://<ip>:5000/`.
 For the weather, enter a town under Display, "Weather for".
+
+Phosphor remembers several networks and takes the one that is there. Networks with a sign-in page (guest, hotel,
+company) work too: you accept the page with a phone, [through Phosphor's connection](docs/manual.md#first-start).
 
 ## Tidal (experimental, not supported)
 
@@ -154,6 +157,7 @@ the radio. AirPlay takes over while a phone plays and gives back when it stops.
 | `/splash` | the start screen once more |
 | `/pic?url=&name=` | a station's logo as the display gets it |
 | `/airplaylog` | the last AirPlay events |
+| `/nets` | the remembered Wi-Fi networks, JSON without passwords; POST `first=<i>`, `del=<i>`, `signin=1\|0` |
 | `/update` | firmware upload (POST) |
 
 ## How it is built

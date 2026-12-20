@@ -376,6 +376,8 @@ struct Tidal {
     }
     backoffMs = 0;
     if (WiFi.status() != WL_CONNECTED) return -1;
+    // While a track plays some 21 KB are free, for moments less: wait for a better one.
+    for (uint32_t w0 = millis(); heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 20000 && millis() - w0 < 3000;) vTaskDelay(pdMS_TO_TICKS(20));
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 20000) { snprintf(error, sizeof error, "too little memory for HTTPS"); return -2; }
     error[0] = 0;
     netAsked++;

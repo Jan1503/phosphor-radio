@@ -50,7 +50,7 @@ enum Scr : uint8_t {
   S_RADIOM, S_RFAVS, S_RRECENT, S_RGENRES, S_RFOUND, S_RSEARCH, S_SONGS,  // the board's radio
   S_VPX, S_FAVS, S_RADIO, S_WALL, S_LAYOUTS, S_VALARM, S_PLAYBACK, // verpixeld
   S_ALARMS, S_ALARMX,                                            // the board's alarms
-  S_SOUND, S_DISPLAY, S_SETUP,
+  S_SOUND, S_DISPLAY, S_SETUP, S_WIFI,
   S_MUSIC                                                        // the music library (DLNA)
 };
 enum Id : uint8_t {
@@ -58,7 +58,7 @@ enum Id : uint8_t {
   I_BASS, I_BASSF, I_TREBLE, I_BALANCE, I_STEREO, I_SPEAKER, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
   I_RPLAY, I_RSAVE, I_RREMOVE, I_RTOP, I_RGENRE, I_TOVPX, I_SLEEP,
   I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_LOGOS, I_STANDBY, I_RESTART,
-  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE, I_MFIND, I_MPODS, I_MTIDAL
+  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE, I_MFIND, I_MPODS, I_MTIDAL, I_SIGNIN, I_NET, I_NETSETUP
 };
 
 struct MItem {
@@ -112,6 +112,7 @@ struct Menu {
   SemaphoreHandle_t lock = nullptr;
 };
 static Menu menu;
+static bool menuIsOpen() { return menu.open; }
 
 static void add(uint8_t kind, uint8_t id, const char *label, const char *value = "", uint8_t target = 0,
                 int16_t index = -1) {
@@ -400,6 +401,8 @@ static void build(uint8_t s) {
     case S_SETUP: {
       g_title = "Setup";
       add(K_ACTION, I_STANDBY, "Standby");
+      add(K_SUB, I_NONE, "Wi-Fi network", "", S_WIFI);
+      if (WiFi.status() == WL_CONNECTED) add(K_ACTION, I_SIGNIN, wlan.relay ? "Close Wi-Fi sign-in" : "Wi-Fi sign-in page");
       // Info as label and value, each short enough for a row next to the scroll bar (~19 signs).
       char t[24];
       add(K_TEXT, I_NONE, "IP", WiFi.localIP().toString().c_str());
@@ -435,6 +438,12 @@ static void build(uint8_t s) {
       add(K_ACTION, I_RESTART, "Restart");
       break;
     }
+    case S_WIFI:   // the known networks (a click changes over), and a new one with a phone
+      g_title = "Wi-Fi network";
+      for (int i = 0; i < wlan.count; i++)
+        add(K_ACTION, I_NET, wlan.nets[i].ssid, WiFi.status() == WL_CONNECTED && cfg.ssid == wlan.nets[i].ssid ? "on" : "", 0, i);
+      add(K_ACTION, I_NETSETUP, "New, by phone");
+      break;
   }
 }
 
@@ -675,6 +684,17 @@ static void activate(const MItem &it) {
         }
         case I_A_TEST: closeMenu(); alarmClock.ring(menu.alarmIdx); break;
         case I_STANDBY: closeMenu(); alarmClock.enterStandby(); break;
+        case I_SIGNIN: if (wlan.relay) wlan.stopRelay(); else if (!wlan.startRelay(true)) toast("Did not work"); closeMenu(); break;
+        case I_NET:
+          if (it.index < 0 || it.index >= wlan.count) break;
+          {
+            bool here = WiFi.status() == WL_CONNECTED && cfg.ssid == wlan.nets[it.index].ssid;
+            wlan.toFront(it.index);        // the first one that is there is taken at the start
+            if (here) closeMenu();
+            else restartNow();
+          }
+          break;
+        case I_NETSETUP: g_setupOnce = SetupMagic; restartNow(); break;
         case I_RESTART: toast("Restart"); restartNow(); break;
       }
       break;

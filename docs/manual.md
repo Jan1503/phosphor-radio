@@ -62,9 +62,37 @@ brown-out) and free memory.
 
 ## First start
 
-Without saved Wi-Fi (or with BOOT held for 3 s while it starts) the board opens the access point
+Without saved Wi-Fi (or with the knob or BOOT held for 3 s while it starts) the board opens the access point
 `phosphor-xxxx`. Join it with a phone; the page at http://192.168.4.1 scans for networks and
 saves yours. Alternatively on the serial console: `wifi <ssid> <password>`.
+
+**Several networks:** up to 8 are remembered (web page, Wi-Fi; "Only remember" takes one in without changing to it,
+so the office's can be entered at home). At the start, and after 20 s without a connection, the first one of the list
+that is there is taken; "First" moves one up, connecting by hand does too. Passwords are kept unencrypted on the board
+and never shown.
+
+On the board itself: hold the knob, Setup, "Wi-Fi network". A click on a known network changes to it (with a restart);
+"New, by phone" opens the access point `phosphor-xxxx` as at the first start, and goes back to the known networks if
+no phone joins within 5 minutes. The menu works without a connection too.
+
+**Networks with a sign-in page** (captive portal: hotel, company, guest Wi-Fi where a box has to be ticked first): the
+board has no browser, so a phone does it through the board's connection.
+
+1. Phosphor finds such a page by itself after connecting and shows "Sign in by phone", an access point and a password.
+2. Join that access point with a phone. Its sign-in page opens by itself, as it would in the network; else open
+   `http://neverssl.com`. Accept it.
+3. Phosphor notices within some seconds, closes the access point and is online.
+
+The network remembers the board by its MAC address, as it remembers a phone. When the permission runs out, the display
+asks again (looked at every 5 minutes, only in networks that had such a page). The access point closes after 15 minutes;
+"Wi-Fi sign-in page" under Setup, or the button on the web page, opens it by hand. Whether a page is in the way, the
+board learns from `connectivitycheck.gstatic.com/generate_204` (as Android does), asked after each connection. While the
+access point is open its password is the only thing that keeps others out, and they would use the network in your name.
+
+Not there: networks with a user name (WPA2-Enterprise) and pages that need an app. Guest networks often keep devices
+apart: web page, AirPlay and verpixeld may then not reach the board, radio and Tidal do. If they do not, everybody
+in that network can open the web page: it has no password. A quick sign-in only works where the owner allows it; in a
+company, ask.
 
 Then add the board's address in verpixeld (Settings -> Audio -> Panels) and tick "Sound". The idle screen
 shows the address while verpixeld has not been seen.
@@ -96,7 +124,7 @@ in place: click, turn, click again. The menu closes after 15 s (search: 40 s).
 | Alarm | the board's two alarms: on/off, time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (last station, a favorite, Music: the folder that played last, a beep), volume, "Try it now" |
 | Sound | bass (a bell at 80-250 Hz, "Bass at") and treble (shelf at 4 kHz), ±6 dB (a limiter at the output keeps a boost from clipping), balance, stereo/mono, speaker on/off (off = line out only), test tone left/right |
 | Display | brightness, view (7, see below; never changes by itself), animation (off or one of the scenes), animation after (1-30 min without the knob while something plays), animations change (off, 1, 5, 15, 30 min), idle picture (clock, stars or the scenes in turn), darker at night, station logos (N16R8, off by default) |
-| Setup | standby, IP, Wi-Fi, buffer, verpixeld seen, firmware, restart |
+| Setup | standby, Wi-Fi network (change, or a new one by phone), Wi-Fi sign-in page, IP, Wi-Fi, buffer, verpixeld seen, firmware, restart |
 
 **Search (letter wheel):** as on old hi-fi tuners: turn = letter (OK, DEL, space, A-Z, 0-9, & - . '),
 click = take it, hold = back. 1.2 s after the last letter the board asks radio-browser.info itself and
@@ -180,8 +208,9 @@ Opus, Vorbis; HTTP and HTTPS; M3U/PLS playlists, HLS). Its input buffer (600 KB,
 in PSRAM, so a Wi-Fi gap of several seconds is not heard. How it is wired in:
 
 - The library gets I2S port 1 without pins; `audio_process_i2s` takes every decoded block into the
-  board's own ring (`Player::pushFrames`), which waits while the ring holds more than 310 ms: the ring paces
-  the decoder. No drift correction then; the cushion is 250 ms.
+  board's own ring (`Player::pushFrames`), which waits while the ring holds more than 460 ms: the ring paces
+  the decoder. No drift correction then; the cushion is 400 ms. The decoder runs above the display and the main
+  loop (priority 3): next to an animation it came too late now and then, heard as short dropouts.
 - I2S follows the stream's rate (44.1 or 48 kHz; verpixeld always 48 kHz).
 - The decoder runs on CPU 1. On CPU 0 next to Wi-Fi, an AAC+ station kept CPU 0 so busy that its idle task
   starved and the task watchdog restarted the board (03.12.). If a station still cannot be decoded in real
@@ -191,7 +220,8 @@ in PSRAM, so a Wi-Fi gap of several seconds is not heard. How it is wired in:
 - Measured 03.12.: MP3 128k (NDR 2, Radio Paradise 44.1 kHz), MP3 over HTTPS (Deutschlandfunk), AAC 192k,
   Opus and AAC+ play; with an HTTPS station about 90 KB of internal RAM stay free, 135 KB without.
 
-`/radio` (GET) gives the radio's state and favorites; POST `src=v|r`, `play=1`, `stop=1`, `fav=<i>`,
+`/radio` (GET) gives the radio's state and favorites (`derr`: decoder errors, `again`: M4A
+connections opened again); POST `src=v|r`, `play=1`, `stop=1`, `fav=<i>`,
 `url=...&name=...` (play), `add=1&name=...&url=...`, `del=<i>`, `move=<i>&d=-1|1`. On the serial console:
 `radio <url>`, `radio fav <n>`, `radio stop`, `radio v`, `radio top`, `radio tag:jazz`, `radio name:ndr`,
 `mem`.
@@ -241,9 +271,13 @@ top folder. While a track plays: click = pause / go on, press + turn = next / pr
 a folder it stops (in order, the folder's next page plays on).
 
 **Seeking:** pause, turn (10 s a detent, a minute when turned quickly; the bar shows where), click: it
-goes on from there. On the web page: -1 min, -10 s, +10 s, +1 min. MP3, FLAC, WAV and M4A jump at once
+goes on from there. On the web page: -1 min, -10 s, +10 s, +1 min. MP3, FLAC, WAV and M4A (AAC) jump at once
 (the board asks the server for the file from that byte, HTTP Range); OGG, and an M4A without its table in front, are
 decoded up to there, a few times faster than they play.
+
+M4A (AAC) always comes through a small proxy on the board: it reads the file's table and gives the decoder each
+frame with its own header (ADTS). Fed with the bare file, the decoder lost its place now and then and went on with
+errors. A connection lost on the way is opened again at the right frame.
 
 **Goes on where it was:** what plays is noted every 30 s (the folder, the track, the second). After a power
 cut, a reset or an update the track goes on there by itself (not after a crash: then it waits for a click).
@@ -283,7 +317,7 @@ you set it up, at your own risk and without support; this project has no connect
 | | |
 |---|---|
 | Sound | FLAC 16 bit / 44.1 kHz if Tidal gives it as one file, else AAC 320 kbit/s (all we got in our tests); the page shows what the last track came as |
-| Seeking | goes on there after 5 to 7 seconds. Browsing Tidal after that can cause short dropouts: memory is tight then |
+| Seeking | goes on there after about 2 seconds |
 | Not there | hi-res (it comes in pieces), copy-protected streams, downloads |
 | Kept on the board | client ID, secret and Tidal's token, unencrypted in its flash; the web page never shows them. "Log out" removes the token, saving an empty ID everything |
 
@@ -309,7 +343,7 @@ How it works: mDNS `_raop._tcp` as `<MAC>@<name>`; RTSP on port 5002 (OPTIONS wi
 answered with the AirPort key, ANNOUNCE, SETUP, RECORD, FLUSH, SET/GET_PARAMETER, TEARDOWN; GET/POST, which
 only AirPlay 2 uses, get 501); RTP on UDP 6000 (audio), 6001 (control: lost packets are asked for again),
 6002 (timing). A jitter buffer of 512 packets (4 s) in PSRAM sorts by sequence number; playback starts at
-1.5 s of buffer, the player's ring adds 0.25 s. The buffer level is measured 2 s after the start and held
+1.5 s of buffer, the player's ring adds 0.4 s. The buffer level is measured 2 s after the start and held
 there by dropping or repeating a single sample now and then (the phone's clock against the I2S clock). The
 ALAC decoder is David Hammerton's `alac.c` (MIT licence, as in shairport-sync), changed to take its buffers
 from internal RAM first and to report missing memory. Not there: AirPlay 2 (multi-room), password.

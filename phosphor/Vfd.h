@@ -796,10 +796,10 @@ void Vfd::frame(uint32_t now) {
     dissolve(t / 1000.0f, 0x51A5);
     level = max<int>(level, 15 - (int)(t / 80));
     if ((t > 300 && t < 360) || (t > 620 && t < 660)) level = 15;
-  } else if (g_apMode) {
+  } else if (g_apMode && !menuIsOpen()) {     // the menu works without a network too: it is the way to another one
     drawLines("Wi-Fi set-up", g_apName, "open 192.168.4.1");
-  } else if (WiFi.status() != WL_CONNECTED && !g_standby) {
-    drawLines("Wi-Fi ...", cfg.ssid.c_str(), "BOOT 3 s at start: set-up");
+  } else if (WiFi.status() != WL_CONNECTED && !g_standby && !menuIsOpen()) {
+    drawLines("Wi-Fi ...", cfg.ssid.c_str(), "hold knob: Setup");
   } else if (g_volumeOverlay && now - g_volumeShownAt < 1500) {
     drawVolume();
     lastActive = now;
@@ -817,6 +817,10 @@ void Vfd::frame(uint32_t now) {
   } else if (menuDraw(now)) {
     lastActive = now;
     idle = false;
+  } else if (wlan.relay) {
+    char pw[32];
+    snprintf(pw, sizeof pw, "password %s", wlan.relayPass);
+    drawLines("Sign in by phone", g_apName, pw);
   } else {
     g_volumeOverlay = false;
     uint32_t tuned = radio.tunedAt;

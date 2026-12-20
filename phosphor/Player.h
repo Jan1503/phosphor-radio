@@ -141,7 +141,7 @@ struct Player {
   volatile uint32_t rate = SampleRate;          // what I2S runs at now
   volatile uint32_t wantRate = SampleRate;      // what the source needs; the player switches
   volatile bool paced = false;                  // the radio fills the ring (waits when full): no drift fix
-  static const uint16_t PacedTargetMs = 250;    // cushion for the radio: its own buffer holds seconds
+  static const uint16_t PacedTargetMs = 400;    // cushion for the radio: its own buffer holds seconds
   volatile bool pushAbort = false;              // ends a pushFrames() that waits
   volatile uint32_t pushed = 0;                 // frames the radio gave (to check its real rate)
 

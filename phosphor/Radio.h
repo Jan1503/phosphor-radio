@@ -47,8 +47,12 @@ static volatile int32_t g_seekPreview = -1;
 // runs at only 1.5 to 3 times the speed (MP3 decoding is most of the CPU), so the board serves the file to
 // its own decoder: the decoder asks http://127.0.0.1:5081/t.mp3, this asks the server for the file from the
 // byte where that second starts (HTTP Range; a server without ranges: read and dropped), with the few
-// header bytes a codec needs in front (FLAC: "fLaC" and its STREAMINFO; WAV: its header; M4A: all up to its
-// sound, whose table says where each AAC frame starts). The others (OGG) fall back to decoding ahead.
+// header bytes a codec needs in front (FLAC: "fLaC" and its STREAMINFO; WAV: its header). The others (OGG) fall
+// back to decoding ahead.
+// M4A comes this way from its start: its AAC frames carry no mark, only a table in the file says where each one
+// begins. The library does not read that table; it goes on where its decoder stopped reading, and once that is
+// not the next frame it finds its way back by trial: a gap of seconds. So this reads the table and gives each
+// frame an ADTS header (raw AAC as a station sends it). A connection lost on the way goes on at its frame.
 // The byte for a second: the audio's start plus its share of the rest (the length from the media server or
 // the feed); without a length the bitrate the decoder found.
 struct RangeProxy {
@@ -60,9 +64,13 @@ struct RangeProxy {
   uint32_t offset = 0;              // the byte to start at
   uint8_t prefix[128];
   size_t prefixLen = 0;
-  uint8_t *moov = nullptr;          // M4A: the prefix (PSRAM), instead of the small one
+  uint8_t *moov = nullptr;          // M4A: its header box (PSRAM) ...
+  const uint8_t *sizes = nullptr;   // ... with the length of each frame in it (big endian)
+  uint32_t frames = 0, firstFrame = 0;
+  uint8_t asc[2] = {0, 0};          // sampling rate index, channels
   static const size_t MoovMax = 2 * 1024 * 1024;
   const char *ctype = "audio/mpeg";
+  bool (*room)() = nullptr;         // has the decoder room for more?
   volatile bool serving = false;    // serve() runs (it reads the prefix)
   volatile uint32_t gen = 0;        // counts up per seek: the session before ends
   char why[48] = "";
@@ -129,35 +137,90 @@ struct RangeProxy {
     return nullptr;
   }
 
+  /** n bytes from an open request into out (nullptr: dropped); false: they did not come. */
+  bool readN(WiFiClient *s, uint8_t *out, uint32_t n, uint32_t waitMs = 8000) {
+    uint8_t junk[256];
+    uint32_t myGen = gen;
+    uint32_t last = millis();
+    while (n) {
+      int r = s->available() > 0 ? s->read(out ? out : junk, out ? n : min<uint32_t>(n, sizeof junk)) : 0;
+      if (r > 0) { if (out) out += r; n -= r; last = millis(); continue; }
+      if (!s->connected() && s->available() <= 0) return false;
+      if (millis() - last > waitMs || gen != myGen) return false;
+      delay(2);
+    }
+    return true;
+  }
+
+  /** From the sample description: is it plain AAC, with which rate and channels? */
+  bool readAsc(const uint8_t *t, const uint8_t *end) {
+    if (end - t < 8 + 36 || memcmp(t + 12, "mp4a", 4)) return false;   // ALAC, encrypted, ...
+    const uint8_t *p = t + 8;
+    while (p + 4 < end && memcmp(p, "esds", 4)) p++;
+    p += 8;                                                // its name, version and flags
+    // Descriptors: a tag, its length (7 bits a byte), its content. 3 holds 4, 4 holds 5 (the config).
+    for (int i = 0; i < 8 && p + 2 < end; i++) {
+      uint8_t tag = *p++;
+      uint32_t n = 0;
+      for (int k = 0; k < 4 && p < end; k++) { uint8_t b = *p++; n = n << 7 | (b & 0x7F); if (!(b & 0x80)) break; }
+      if (tag == 3) p += 3;
+      else if (tag == 4) p += 13;
+      else if (tag == 5) {
+        if (n < 2 || p + 2 > end) return false;
+        uint8_t type = p[0] >> 3;
+        asc[0] = (p[0] & 7) << 1 | p[1] >> 7;
+        asc[1] = (p[1] >> 3) & 15;
+        // AAC LC, or HE-AAC (its core is LC, the decoder finds the rest); mono or stereo.
+        return (type == 2 || type == 5 || type == 29) && asc[0] < 13 && (asc[1] == 1 || asc[1] == 2);
+      } else p += n;
+    }
+    return false;
+  }
+
   /**
-   * M4A with its table (moov) in front: the header up to the sound as the prefix, offset = the AAC frame at
-   * second s. false: why says so.
+   * M4A with its table (moov) in front: the table kept, offset and firstFrame = the AAC frame at second s.
+   * One request. false: why says so.
    */
   bool m4aAt(String &u, uint32_t s, uint32_t &total) {
-    uint8_t h[16];
-    uint32_t at = 0, mdat = 0;
-    bool haveMoov = false;
-    for (int i = 0; i < 8 && !mdat; i++) {
-      if (!readAt(u, at, h, 8, total)) return false;
-      uint32_t n = be32(h);
-      if (!memcmp(h + 4, "mdat", 4)) { mdat = at; break; }
-      if (i == 0 && memcmp(h + 4, "ftyp", 4)) { snprintf(why, sizeof why, "not M4A"); return false; }
-      if (!memcmp(h + 4, "moov", 4)) haveMoov = true;
-      if (n < 8 || n > MoovMax || at + n > MoovMax) { snprintf(why, sizeof why, "M4A header too long"); return false; }
-      at += n;
+    uint32_t at = 0, mdat = 0, mdatSize = 0, moovLen = 0;
+    {
+      WiFiClient plain;
+      WiFiClientSecure secure;
+      HTTPClient http;
+      int code = open(http, plain, secure, u, 0, -1);
+      if (code != 206 && code != 200) { snprintf(why, sizeof why, "server says %d", code); http.end(); return false; }
+      total = http.getSize() > 0 ? http.getSize() : 0;
+      WiFiClient *in = http.getStreamPtr();
+      uint8_t h[8];
+      for (int i = 0; i < 12; i++) {
+        if (!readN(in, h, 8)) { snprintf(why, sizeof why, "short read"); break; }
+        uint32_t n = be32(h);
+        if (!memcmp(h + 4, "mdat", 4)) { mdat = at; mdatSize = n; break; }
+        if (i == 0 && memcmp(h + 4, "ftyp", 4)) { snprintf(why, sizeof why, "not M4A"); break; }
+        if (n < 8 || n > MoovMax) { snprintf(why, sizeof why, "M4A header too long"); break; }
+        uint8_t *to = nullptr;
+        if (!memcmp(h + 4, "moov", 4) && !moov) {
+          moovLen = n - 8;
+          to = moov = (uint8_t *)heap_caps_malloc(moovLen + 1, MALLOC_CAP_SPIRAM);
+          if (!moov) { snprintf(why, sizeof why, "no memory"); break; }
+        }
+        if (!readN(in, to, n - 8)) { snprintf(why, sizeof why, "short read"); break; }
+        at += n;
+      }
+      http.end();
     }
-    if (!mdat || !haveMoov) { snprintf(why, sizeof why, "M4A table not in front"); return false; }
-    uint8_t *b = (uint8_t *)heap_caps_malloc(mdat + 16, MALLOC_CAP_SPIRAM);
-    if (!b) { snprintf(why, sizeof why, "no memory"); return false; }
-    if (!readAt(u, 0, b, mdat + 16, total)) { free(b); return false; }
-    uint32_t mdatSize = be32(b + mdat);
-    const uint8_t *e = b + mdat, *c, *t, *stblEnd;
-    uint32_t scale = 0, delta = 0, frames = 0, start = 0;
-    const uint8_t *sizes = nullptr;
-    if ((c = box(b, e, "moov", e)) && (c = box(c, e, "trak", e)) && (c = box(c, e, "mdia", e))) {
+    if (why[0]) return false;
+    if (!mdat || !moov) { snprintf(why, sizeof why, "M4A table not in front"); return false; }
+    const uint8_t *e = moov + moovLen, *c = moov, *t, *stblEnd;
+    uint32_t delta = 0;
+    scale = start = 0;
+    bool aac = false;
+    sizes = nullptr;
+    if ((c = box(c, e, "trak", e)) && (c = box(c, e, "mdia", e))) {
       const uint8_t *x = e;
       if ((t = box(c, e, "mdhd", x)) && x - t >= 24) scale = be32(t + (t[0] == 1 ? 20 : 12));
       if ((c = box(c, e, "minf", e)) && (c = box(c, e, "stbl", stblEnd))) {
+        if ((t = box(c, stblEnd, "stsd", x))) aac = readAsc(t, x);
         if ((t = box(c, stblEnd, "stts", x)) && x - t >= 16) delta = be32(t + 12);
         if ((t = box(c, stblEnd, "stco", x)) && x - t >= 12) start = be32(t + 8);
         if ((t = box(c, stblEnd, "stsz", x)) && x - t >= 12 && be32(t + 4) == 0) {
@@ -166,31 +229,79 @@ struct RangeProxy {
         }
       }
     }
-    if (!sizes || !scale || !delta || start < mdat + 8 || start > mdat + 16) {
-      free(b);
-      snprintf(why, sizeof why, "M4A table not readable");
-      return false;
-    }
-    uint32_t want = (uint32_t)((uint64_t)s * scale / delta);
+    if (!aac) { snprintf(why, sizeof why, "M4A without plain AAC"); return false; }
+    if (!sizes || !scale || !delta || start < mdat + 8 || start > mdat + 16) { snprintf(why, sizeof why, "M4A table not readable"); return false; }
+    perFrame = delta;
+    fileEnd = total;
+    dataEnd = mdatSize >= 8 ? mdat + mdatSize : 0;
+    return frameAt(s);
+  }
+  uint32_t scale = 0, perFrame = 0, start = 0, fileEnd = 0, dataEnd = 0;   // of the table kept
+  String tableOf;                   // whose table it is: seeking again needs no request for it
+
+  bool frameAt(uint32_t s) {
+    firstFrame = (uint32_t)((uint64_t)s * scale / perFrame);
     uint64_t before = 0, all = 0;
     for (uint32_t i = 0; i < frames; i++) {
       uint32_t n = be32(sizes + 4 * i);
-      if (i < want) before += n;
+      if (n + 7 > AacBuf / 2) { snprintf(why, sizeof why, "M4A frame too long"); return false; }
+      if (i < firstFrame) before += n;
       all += n;
     }
     // One sound track in one piece, or the frames are not where the sum says.
-    if (want >= frames || mdatSize < 8 || start + all != (uint64_t)mdat + mdatSize || start + all > total) {
-      free(b);
-      snprintf(why, sizeof why, want >= frames ? "past the end" : "M4A not in one piece");
+    if (firstFrame >= frames || start + all > fileEnd || (dataEnd && start + all > dataEnd)) {
+      snprintf(why, sizeof why, firstFrame >= frames ? "past the end" : "M4A not in one piece");
       return false;
     }
-    uint32_t left = (uint32_t)(all - before) + (start - mdat);
-    for (int k = 0; k < 4; k++) b[mdat + k] = left >> (24 - 8 * k);
-    moov = b;
-    prefixLen = start;
+    if (!aacBuf) aacBuf = (uint8_t *)heap_caps_malloc(AacBuf, MALLOC_CAP_SPIRAM);
+    if (!aacBuf) { snprintf(why, sizeof why, "no memory"); return false; }
     offset = start + (uint32_t)before;
+    size = (uint32_t)(all - before) + 7 * (frames - firstFrame);
     return true;
   }
+  static const size_t AacBuf = 4096;
+  uint8_t *aacBuf = nullptr;        // PSRAM
+  uint32_t size = 0;                // what the decoder gets in all
+
+  /** The frames from firstFrame on, each with its ADTS header. */
+  void serveAac(int fd, uint32_t myGen) {
+    uint32_t i = firstFrame, pos = offset, opened = 0;
+    for (int fails = 0; i < frames && gen == myGen && fails < 8; fails++) {
+      if (opened++) { Serial.printf("[seek] connection lost at frame %lu of %lu, again\n", (unsigned long)i, (unsigned long)frames); reopened++; delay(200); }
+      String u = src;
+      WiFiClient plain;
+      WiFiClientSecure secure;
+      HTTPClient http;
+      int code = open(http, plain, secure, u, pos, -1);
+      WiFiClient *in = http.getStreamPtr();
+      if ((code != 206 && code != 200) || !in || (code == 200 && pos && !readN(in, nullptr, pos))) { http.end(); continue; }
+      size_t fill = 0;
+      while (i < frames && gen == myGen) {
+        uint32_t n = be32(sizes + 4 * i);
+        uint8_t *b = aacBuf + fill;
+        if (!readN(in, b + 7, n, 3500)) break;       // stalled: a new connection, the decoder holds some 14 s
+        uint32_t len = n + 7;
+        // MPEG-2 (0xF9): for MPEG-4 the decoder's old-format setting expects two more bits here.
+        b[0] = 0xFF; b[1] = 0xF9;
+        b[2] = 1 << 6 | asc[0] << 2 | asc[1] >> 2;
+        b[3] = (asc[1] & 3) << 6 | len >> 11;
+        b[4] = len >> 3;
+        b[5] = (len & 7) << 5 | 0x1F;
+        b[6] = 0xFC;
+        fill += len;
+        pos += n;
+        i++;
+        if (fill > AacBuf / 2 || in->available() <= 0) {
+          if (!sendAll(fd, aacBuf, fill, myGen)) { http.end(); return; }
+          fill = 0;
+          fails = 0;
+        }
+      }
+      if (fill && !sendAll(fd, aacBuf, fill, myGen)) { http.end(); return; }
+      http.end();
+    }
+  }
+  uint16_t reopened = 0;
 
   /** Bytes [from, from + n) of the file into out; the file's size into total. false: not read. */
   bool readAt(String &u, uint32_t from, uint8_t *out, size_t n, uint32_t &total) {
@@ -250,6 +361,14 @@ struct RangeProxy {
     uint8_t h[64];
     prefixLen = 0;
     // serve() may still send the old prefix: a moment for it to see the new gen.
+    if (kind == K_M4A && sizes && tableOf == url) {
+      ctype = "audio/aac";
+      if (!frameAt(s)) return nullptr;
+      snprintf(local, sizeof local, "http://127.0.0.1:%u/t.aac", Port);
+      return local;                                        // src is still the file's address
+    }
+    sizes = nullptr;
+    tableOf = "";
     if (moov) { for (int i = 0; i < 100 && serving; i++) delay(20); if (serving) { snprintf(why, sizeof why, "busy"); return nullptr; } free(moov); moov = nullptr; }
     if (kind == K_MP3) {
       ctype = "audio/mpeg";
@@ -273,8 +392,9 @@ struct RangeProxy {
       }
       start = at;
     } else if (kind == K_M4A) {
-      ctype = "audio/mp4";
-      if (!m4aAt(u, s, total)) return nullptr;
+      ctype = "audio/aac";
+      if (!m4aAt(u, s, total)) { sizes = nullptr; return nullptr; }
+      tableOf = url;
     } else {
       ctype = "audio/wav";
       if (!readAt(u, 0, h, 64, total) || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) { if (!why[0]) snprintf(why, sizeof why, "not WAV"); return nullptr; }
@@ -299,7 +419,7 @@ struct RangeProxy {
     }
     if (offset >= total) { snprintf(why, sizeof why, "past the end"); return nullptr; }
     snprintf(src, SrcLen, "%s", u.c_str());
-    snprintf(local, sizeof local, "http://127.0.0.1:%u/t.%s", Port, kind == K_MP3 ? "mp3" : kind == K_FLAC ? "flac" : kind == K_M4A ? "m4a" : "wav");
+    snprintf(local, sizeof local, "http://127.0.0.1:%u/t.%s", Port, kind == K_MP3 ? "mp3" : kind == K_FLAC ? "flac" : kind == K_M4A ? "aac" : "wav");
     Serial.printf("[seek] %lu s = byte %lu of %lu\n", (unsigned long)s, (unsigned long)offset, (unsigned long)total);
     return local;
   }
@@ -317,6 +437,8 @@ struct RangeProxy {
 
   /** All of it to the socket, waiting while the decoder's buffer is full; false: it went away (or a new seek). */
   bool sendAll(int fd, const uint8_t *p, size_t n, uint32_t myGen) {
+    // Not into a full decoder: what it cannot take yet would wait in the internal RAM, in both sockets (11 KB).
+    while (room && !room() && gen == myGen) vTaskDelay(pdMS_TO_TICKS(10));
     while (n) {
       int k = lwip_send(fd, p, n, MSG_DONTWAIT);
       if (k > 0) { p += k; n -= k; continue; }
@@ -337,6 +459,13 @@ struct RangeProxy {
       if (ch < 0) { delay(2); continue; }
       if (ch == '\n') { if (++nl == 2) break; } else if (ch != '\r') nl = 0;
     }
+    char head[160];
+    if (sizes) {
+      int hl = snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
+                        ctype, (unsigned long)size);
+      if (sendAll(c.fd(), (const uint8_t *)head, hl, myGen)) serveAac(c.fd(), myGen);
+      return;
+    }
     String u = src;
     WiFiClient plain;
     WiFiClientSecure secure;
@@ -344,7 +473,7 @@ struct RangeProxy {
     int code = open(http, plain, secure, u, offset, -1);
     if (code != 206 && code != 200) { Serial.printf("[seek] server says %d\n", code); http.end(); return; }
     WiFiClient *s = http.getStreamPtr();
-    int32_t size = http.getSize();
+    int32_t left = http.getSize();
     if (code == 200) {                                     // no ranges: read up to there
       static uint8_t junk[1024];
       uint32_t skip = offset;
@@ -353,14 +482,13 @@ struct RangeProxy {
         int r = s->read(junk, min<uint32_t>(skip, sizeof junk));
         if (r > 0) skip -= r; else delay(2);
       }
-      size -= offset;
+      left -= offset;
     }
-    if (size <= 0) { http.end(); return; }
-    char head[160];
+    if (left <= 0) { http.end(); return; }
     int hl = snprintf(head, sizeof head, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
-                      ctype, (unsigned long)(size + prefixLen));
+                      ctype, (unsigned long)(left + prefixLen));
     int fd = c.fd();
-    if (!sendAll(fd, (const uint8_t *)head, hl, myGen) || !sendAll(fd, moov ? moov : prefix, prefixLen, myGen)) { http.end(); return; }
+    if (!sendAll(fd, (const uint8_t *)head, hl, myGen) || !sendAll(fd, prefix, prefixLen, myGen)) { http.end(); return; }
     uint8_t buf[2048];
     uint32_t last = millis();
     while (gen == myGen && (s->connected() || s->available())) {
@@ -426,6 +554,13 @@ struct Radio {
   // so running ahead to a second took as long as playing it.
   volatile uint32_t decFrames = 0, decRate = 44100;
   uint32_t decodedS() const { return decFrames / decRate; }
+#if HAS_RADIO
+  static unsigned reopened() { return rangeProxy.reopened; }
+#else
+  static unsigned reopened() { return 0; }
+#endif
+  uint8_t trackKind = 0;               // RangeProxy::Kind of the track
+  volatile uint32_t decErrors = 0;     // decoding errors since the start
   uint32_t posBase = 0;                // started in the middle (through the RangeProxy): its second
   volatile uint32_t seekTarget = 0;
 
@@ -653,6 +788,7 @@ struct Radio {
 
 #if HAS_RADIO
   static void task(void *arg) { ((Radio *)arg)->run(); }
+  inline static ::Audio *roomIn = nullptr;
 
   void run() {
     // The decoder's I2S on port 1, without pins: nothing reaches it (audio_process_i2s takes every block).
@@ -666,6 +802,8 @@ struct Radio {
     // The decoder on CPU 1, away from Wi-Fi and lwIP on CPU 0: HE-AAC (AAC+) next to Wi-Fi kept CPU 0 so busy
     // that its idle task starved and the task watchdog restarted the board (03.12.).
     dec->setAudioTaskCore(1);
+    rangeProxy.room = [] { return roomIn->inBufferFree() > 16000; };
+    roomIn = dec;
     for (;;) {
       Cmd c;
       if (xQueueReceive(queue, &c, 0) == pdTRUE) handle(c);
@@ -698,7 +836,7 @@ struct Radio {
       case C_SEEK: {
         if (!music || !playing) break;
         uint32_t s = seekTarget;
-        bool direct = RangeProxy::kindOf(url, codec) != RangeProxy::K_NONE;
+        bool direct = trackKind != RangeProxy::K_NONE || RangeProxy::kindOf(url, codec) != RangeProxy::K_NONE;
         if (!direct && paused && dec->pauseResume()) paused = false;
         if (!direct && dec->isRunning() && s >= posBase + decodedS()) {
           skipTo = s - posBase;             // ahead: the decoder runs there
@@ -736,6 +874,8 @@ struct Radio {
     const char *via = nullptr;   // where the decoder gets it (the RangeProxy), if not from url
     const bool named = track && direct && direct[0];   // url is the name only, direct the address
     uint8_t kind = RangeProxy::kindOf(named ? direct : u, !strcmp(u, url) ? codec : "");   // before codec is cleared
+    if (kind == RangeProxy::K_NONE && track) kind = !strcmp(u, url) ? trackKind : named ? (uint8_t)RangeProxy::K_M4A : kind;
+    trackKind = track ? kind : (uint8_t)RangeProxy::K_NONE;
     if (!track && (strcmp(u, url) != 0 || !audio.live)) tunedAt = millis();   // a new station (not a reconnect)
     audio.pushAbort = true;
     dec->stopSong();
@@ -763,13 +903,13 @@ struct Radio {
       durS = trackDur;
       posBase = 0;
       skipTo = -1;
-      if (trackFrom > 0) {
-        // In the middle: through the RangeProxy, else the decoder runs there from the start.
+      if (trackFrom > 0 || kind == RangeProxy::K_M4A) {
+        // M4A always (see RangeProxy). In the middle: through the RangeProxy, else the decoder runs there from the start.
         via = rangeProxy.prepare(named ? direct : url, kind, trackFrom, trackDur, trackBps);
         if (via) posBase = trackFrom;
         else {
-          skipTo = trackFrom;
-          Serial.printf("[radio] seek by decoding (%s)\n", rangeProxy.why);
+          if (trackFrom > 0) skipTo = trackFrom;
+          Serial.printf("[radio] not through the proxy (%s)\n", rangeProxy.why);
         }
       }
       trackFrom = 0;
@@ -1009,6 +1149,10 @@ static Radio radio;
 
 void audio_process_i2s(int16_t *outBuff, uint16_t validSamples, uint8_t bitsPerSample, uint8_t channels, bool *continueI2S) {
   *continueI2S = false;                     // never to the library's own I2S
+  // The library runs its decoder at priority 2, as the display and the main loop on this core: an animation and the
+  // web page at once left it a third of the time, and the sound had gaps. It sleeps whenever the ring is full.
+  static bool raised = false;
+  if (!raised) { raised = true; vTaskPrioritySet(nullptr, 3); }
   if (radio.source != SRC_RADIO || !radio.playing) return;
   uint32_t sr = radio.dec ? radio.dec->getSampleRate() : 44100;
   if (sr >= 8000) radio.decRate = sr;
@@ -1034,6 +1178,7 @@ void audio_showstation(const char *info) {
 }
 
 void audio_info(const char *info) {
+  if (strstr(info, "decode error")) radio.decErrors = radio.decErrors + 1;
   if (strstr(info, "rror") || strstr(info, "failed") || strstr(info, "timeout")) {
     snprintf(radio.error, sizeof radio.error, "%s", info);
     Serial.printf("[radio] %s\n", info);

@@ -24,12 +24,15 @@ struct Input {
 
   int32_t acc = 0;
   bool down = false, turned = false, held = false, longHeld = false, clickPending = false;
+  bool waitUp = false;                     // pressed since the start (Wi-Fi set-up): counts only after letting go
   uint32_t downAt = 0, changeAt = 0, clickAt = 0;
 
   void begin() {
     pinMode(PIN_ENC_A, INPUT_PULLUP);
     pinMode(PIN_ENC_B, INPUT_PULLUP);
     pinMode(PIN_ENC_SW, INPUT_PULLUP);
+    delayMicroseconds(50);
+    waitUp = digitalRead(PIN_ENC_SW) == LOW;
     g_encPrev = (uint8_t)((digitalRead(PIN_ENC_A) << 1) | digitalRead(PIN_ENC_B));
     attachInterrupt(digitalPinToInterrupt(PIN_ENC_A), encIsr, CHANGE);
     attachInterrupt(digitalPinToInterrupt(PIN_ENC_B), encIsr, CHANGE);
@@ -52,6 +55,7 @@ struct Input {
 
     // Button with a 25 ms debounce.
     bool pressed = digitalRead(PIN_ENC_SW) == LOW;
+    if (waitUp) { waitUp = pressed; changeAt = now; return; }
     if (pressed != down && now - changeAt > 25) {
       changeAt = now;
       down = pressed;
