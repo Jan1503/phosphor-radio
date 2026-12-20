@@ -222,7 +222,7 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre
 <label>Track <span><button onclick="mc({op:'prev'})">&#9664;&#9664;</button> <button onclick="mc({op:'pause'})">&#9654; / &#10074;&#10074;</button> <button onclick="mc({op:'next'})">&#9654;&#9654;</button></span></label>
 <label>Seek <span><button onclick="mc({op:'seek',d:-60})">-1 min</button> <button onclick="mc({op:'seek',d:-10})">-10 s</button> <button onclick="mc({op:'seek',d:10})">+10 s</button> <button onclick="mc({op:'seek',d:60})">+1 min</button></span></label>
 <label>Shuffle <input type="checkbox" id="mshuf" onchange="mc({op:'shuffle',on:this.checked?1:0})"></label>
-<label>Search <input id="mq" placeholder="title, artist, album" style="flex:1" onkeydown="if(event.key=='Enter')mc({op:'find',q:this.value})"><button onclick="mc({op:'find',q:$('mq').value})">Find</button></label>
+<label>Search <input id="mq" placeholder="title, artist, album" style="flex:1" onkeydown="if(event.key=='Enter')mfind(tdOn&&(!mReady||inTd)?'tidal':'server')"><button id="mfs" onclick="mfind('server')">On the server</button> <button id="mft" onclick="mfind('tidal')">On Tidal</button></label>
 <div id="mlist"></div>
 <label>Server <span id="msrv" class="k" style="flex:1;margin-left:8px"></span><button onclick="mc({op:'search'})">Search</button></label>
 <label>Address <input id="maddr" placeholder="192.168.1.5:8200" style="flex:1"><button onclick="mc({op:'addr',a:$('maddr').value})">Use</button></label>
@@ -328,7 +328,10 @@ $('found').innerHTML=hits.map((s,i)=>`<label><span>${esc(s.name.trim())} <span c
 .catch(()=>$('found').textContent='radio-browser.info not reachable')}
 function rhit(i,add){const s=hits[i];rc(add?{add:1,name:s.name.trim(),url:s.url_resolved}:{url:s.url_resolved,name:s.name.trim()})}
 function fmt(s){return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
-function mshow(m){$('mnow').textContent=m.now?`${m.playing?(m.paused?'paused':'playing'):'stopped'}: ${m.now}${m.dur?'  '+fmt(m.pos)+' / '+fmt(m.dur):''}`:'nothing plays';
+let tdOn=0,mReady=0,inTd=0;
+function mfind(w){if($('mq').value.trim().length>1)mc({op:'find',q:$('mq').value,in:w})}
+function mshow(m){tdOn=m.tidal.st==3;mReady=m.ready;inTd=m.td;$('mfs').style.display=mReady?'':'none';$('mft').style.display=tdOn?'':'none';
+$('mnow').textContent=m.now?`${m.playing?(m.paused?'paused':'playing'):'stopped'}: ${m.now}${m.dur?'  '+fmt(m.pos)+' / '+fmt(m.dur):''}`:'nothing plays';
 $('msrv').textContent=m.server||'none chosen';$('mshuf').checked=!!m.shuffle;
 $('msrvs').innerHTML=(m.searching?'<div class="k">searching ...</div>':'')+(m.ready?'':m.servers.map((s,i)=>`<label><span>${esc(s)}</span><button onclick="mc({op:'server',i:${i}})">Use</button></label>`).join(''))+(m.error?`<div class="k">${esc(m.error)}</div>`:'');
 $('mpods').innerHTML=(m.adding?'<div class="k">adding the podcast ...</div>':'')+m.pods.map((p,i)=>`<label><span>${esc(p)}</span><button onclick="if(confirm('Remove this podcast?'))mc({op:'pdel',i:${i}})">Remove</button></label>`).join('');
@@ -342,7 +345,8 @@ m.list.forEach((e,i)=>{h+=e.f?`<label><span><a href="#" style="color:#9cf" oncli
 :`<label><span>${e.on?'&#9654; ':''}${esc(e.t)} <span class="k">${esc(e.a)}${e.d?' '+fmt(e.d):''}</span></span><button onclick="mc({op:'play',i:${i}})">&#9654;</button></label>`});
 if(m.start>0||m.start+m.list.length<m.total)h+=`<label><span class="k">${m.start+1}-${m.start+m.list.length} of ${m.total}</span><span>`+
 (m.start>0?`<button onclick="mc({op:'page',d:-1})">&#8592;</button> `:'')+(m.start+m.list.length<m.total?`<button onclick="mc({op:'page',d:1})">&#8594;</button>`:'')+'</span></label>';
-if(!m.list.length)h+='<div class="k">empty</div>'}
+const on=m.td?'Tidal':esc(m.server);if(m.find&&m.list.length)h=`<div class="k">${m.total} found on ${on}</div>`+h;
+if(!m.list.length)h+=m.find?`<label><span class="k">nothing found on ${on}</span>${m.td?(mReady?`<button onclick="mfind('server')">Try the server</button>`:''):(tdOn?`<button onclick="mfind('tidal')">Try Tidal</button>`:'')}</label>`:'<div class="k">empty</div>'}
 $('mlist').innerHTML=h}
 let tdh='';
 function tshow(t){$('td').textContent=(t.busy?'asking Tidal ...':t.st==0?'no client ID yet':t.st==1?'not logged in':t.st==2?`Open the link, log in at Tidal and allow the device. Code ${t.code}, ${t.left} s left.`:'connected'+(t.fmt?', last track: '+t.fmt:''))+(t.err?'  -  '+t.err:'');
@@ -630,7 +634,8 @@ struct Net {
     j += '"'; jsonEscape(j, music.listTitle); j += '"';
     j += "],\"depth\":" + String(music.depth) + ",\"loading\":" + String(music.loading ? 1 : 0);
     j += ",\"start\":" + String(music.start) + ",\"total\":" + String(music.total);
-    j += ",\"shuffle\":" + String(music.shuffle ? 1 : 0) + ",\"pod\":" + String(music.inPods() ? 1 : 0);
+    j += ",\"shuffle\":" + String(music.shuffle ? 1 : 0) + ",\"pod\":" + String(music.inPods() ? 1 : 0) +
+         ",\"td\":" + String(music.inTidal() ? 1 : 0) + ",\"find\":" + String(Music::isSearch(music.listId) ? 1 : 0);
     j += ",\"adding\":" + String(music.feedAdding ? 1 : 0) + ",\"pods\":[";
     for (int i = 0; i < music.feedCount; i++) { if (i) j += ','; j += '"'; jsonEscape(j, music.feeds[i].name); j += '"'; }
     // Never the client ID, its secret or a token: the page has no password.
@@ -970,7 +975,7 @@ struct Net {
         else if (op == "prev") music.prev();
         else if (op == "pause") { if (radio.music && radio.playing) radio.pause(); else if (music.hasNow) music.again(); }
         else if (op == "shuffle") music.setShuffle(web->arg("on").toInt() != 0);
-        else if (op == "find") { String w = web->arg("q"); w.trim(); w.toLowerCase(); if (w.length() >= 2) music.find(w.substring(0, 40).c_str()); }
+        else if (op == "find") { String w = web->arg("q"); w.trim(); w.toLowerCase(); if (w.length() >= 2) music.find(w.substring(0, 40).c_str(), web->arg("in") == "tidal" ? Music::W_TIDAL : web->arg("in") == "server" ? Music::W_SERVER : Music::W_HERE); }
         else if (op == "seek" && radio.music && radio.playing) radio.seek((uint32_t)max<int32_t>(0, (int32_t)radio.position() + web->arg("d").toInt()));
         else if (op == "pods") music.openPods(0);
         else if (op == "padd") music.addFeed(web->arg("u").c_str());

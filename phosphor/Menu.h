@@ -270,16 +270,16 @@ static void build(uint8_t s) {
         snprintf(v, sizeof v, "%d more", music.total - music.start - music.count);
         add(K_ACTION, I_MMORE, "Next page", v);
       }
-      if (!music.count) add(K_TEXT, I_NONE, music.error[0] ? music.error : "Empty");
+      if (!music.count) add(K_TEXT, I_NONE, music.error[0] ? music.error : Music::isSearch(music.listId) ? "Nothing found" : "Empty");
       if (music.depth == 0 && !music.inPods()) {
-        add(K_ACTION, I_MFIND, "Search");
+        add(K_ACTION, I_MFIND, tidal.linked() ? "Search server" : "Search");
         if (music.feedCount) add(K_ACTION, I_MPODS, "Podcasts");
         if (tidal.linked()) add(K_ACTION, I_MTIDAL, "Tidal");
         add(K_TOGGLE, I_MSHUFFLE, "Shuffle", onOff(music.shuffle));
         add(K_ACTION, I_MSEARCH, "Server", music.serverName);
       }
       if (!strcmp(music.listId, "#tdl")) {
-        add(K_ACTION, I_MFIND, "Search");
+        add(K_ACTION, I_MFIND, "Search Tidal");
         add(K_TOGGLE, I_MSHUFFLE, "Shuffle", onOff(music.shuffle));
       }
       break;

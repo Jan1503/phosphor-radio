@@ -72,6 +72,7 @@ struct Music {
   static const int MaxDepth = 10;
   Crumb path[MaxDepth];
   int depth = 0;
+  char oldTitle[48] = "";            // of the search a new one replaces, should that fail
   volatile bool pushed = false;       // a folder is being opened: its crumb goes again if that fails
   int restoreSel = -1;              // after going up: where the cursor was
 
@@ -198,11 +199,17 @@ struct Music {
   void next() { send(M_NEXT); }
   /** The track that played, on from where it stopped (from its start if it had ended). */
   void again() { send(M_AGAIN); }
-  /** Searches the server: tracks whose title, artist or album contain the words; a folder below this one. */
-  void find(const char *words) {
-    bool td = inTidal();
-    if ((!ready() && !td) || loading || !words[0]) return;
-    pushCrumb(-1);
+  static bool isSearch(const char *id) { return id[0] == '?' || !strncmp(id, "#tdl:?", 6); }
+  enum Where : uint8_t { W_HERE, W_SERVER, W_TIDAL };
+  /** Tracks whose title, artist or album contain the words, on the server or Tidal (W_HERE: where the list shown is
+      from); a folder below this one. A search after a search takes its place. */
+  void find(const char *words, uint8_t where = W_HERE) {
+    bool td = where == W_HERE ? inTidal() : where == W_TIDAL;
+    if (loading || !words[0]) return;
+    if (td ? !tidal.linked() : !ready()) { snprintf(error, sizeof error, td ? "not logged in at Tidal" : "no server chosen"); return; }
+    if (!ready() && !inPods()) depth = 0;                  // nothing open yet: nothing to go back to
+    else if (!isSearch(listId)) pushCrumb(-1);
+    else snprintf(oldTitle, sizeof oldTitle, "%s", listTitle);
     snprintf(listTitle, sizeof listTitle, "\"%s\"", words);
     char id[MusicIdLen];
     snprintf(id, sizeof id, "%s?%s", td ? "#tdl:" : "", words);
@@ -215,7 +222,7 @@ struct Music {
   void openOwn(const char *id, const char *title, int menuSel) {
     if (loading) return;
     if (!ready()) depth = 0;
-    else if (!inPods()) pushCrumb(menuSel);
+    else if (!inPods() && !isSearch(listId)) pushCrumb(menuSel);
     else while (depth > 0 && path[depth - 1].id[0] == '#') depth--;   // from deep inside, or from the other one
     snprintf(listTitle, sizeof listTitle, "%s", title);
     browse(id, 0);
@@ -569,14 +576,22 @@ struct Music {
       return n;
     }
     if (!ready()) { snprintf(error, sizeof error, "no server chosen"); return -1; }
-    char body[1100];
+    char body[1500];
     if (id[0] == '?') {
-      // Search: audio tracks whose title, artist or album contain the words (quotes would end the string).
+      // Search: audio tracks with each word in the title, the artist or the album, so "artist title" finds it too
+      // (quotes would end the string).
       String w = id + 1;
       w.replace("\"", "");
       w.replace("\\", "");
-      String crit = "upnp:class derivedfrom \"object.item.audioItem\" and (dc:title contains \"" + w +
-                    "\" or upnp:artist contains \"" + w + "\" or upnp:album contains \"" + w + "\")";
+      w.trim();
+      String crit = "upnp:class derivedfrom \"object.item.audioItem\"";
+      for (int k = 0; k < 4 && w.length(); k++) {
+        int sp = k < 3 ? w.indexOf(' ') : -1;              // from the fourth on they stay together
+        String one = sp < 0 ? w : w.substring(0, sp);
+        w = sp < 0 ? "" : w.substring(sp + 1);
+        w.trim();
+        crit += " and (dc:title contains \"" + one + "\" or upnp:artist contains \"" + one + "\" or upnp:album contains \"" + one + "\")";
+      }
       snprintf(body, sizeof body,
                "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
                "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:Search "
@@ -798,6 +813,10 @@ struct Music {
         Crumb &c = path[--depth];
         snprintf(listTitle, sizeof listTitle, "%s", c.title);
         restoreSel = c.sel;
+        listGen++;
+        toast(error);
+      } else if (isSearch(id) && isSearch(listId) && strcmp(id, listId) && oldTitle[0]) {
+        snprintf(listTitle, sizeof listTitle, "%s", oldTitle);
         listGen++;
         toast(error);
       }

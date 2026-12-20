@@ -285,7 +285,8 @@ After a stop or standby a click on the main screen goes on where it stopped.
 
 **Search:** "Search" at the top folder opens the letter wheel; OK searches the server for tracks whose
 title, artist or album contain the letters (MiniDLNA: also parts of words). The hits are a folder like any
-other: play, play all, shuffle; hold goes back. On the web page: the search field under "Music".
+other: play, play all, shuffle; hold goes back. Each word may be in the title, the artist or the album. On the web
+page: the search field under "Music", with a button each for the server and Tidal. A new search replaces the last one.
 
 **Podcasts:** add a podcast's RSS feed on the web page ("Feed", e.g. from the podcast's page or a
 directory like fyyd.de or podcastindex.org); up to 12, HTTP or HTTPS. Menu, Music, "Podcasts" (also
@@ -298,7 +299,7 @@ WMA do not; a track that will not play is skipped, after three in a row it stops
 
 `/music` (GET) gives the server, the folder shown and what plays; POST `op=` `search`, `addr&a=host:port`,
 `server&i=`, `home`, `open&i=`, `up`, `page&d=-1|1`, `play&i=`, `all` (`&sh=1` shuffled), `next`, `prev`,
-`pause`, `shuffle&on=0|1`, `find&q=words`, `seek&d=±seconds`, `pods` (open the podcasts), `padd&u=feed URL`,
+`pause`, `shuffle&on=0|1`, `find&q=words` (`&in=server|tidal`, else where the list shown is from), `seek&d=±seconds`, `pods` (open the podcasts), `padd&u=feed URL`,
 `pdel&i=`.
 
 ## Tidal (N16R8 only, experimental, not supported)
