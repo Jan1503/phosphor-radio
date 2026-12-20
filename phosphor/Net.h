@@ -206,7 +206,10 @@ static const char PageHtml[] PROGMEM = R"HTML(<!doctype html><html><head><meta c
 h1{font-size:20px;margin:0 0 12px}fieldset{border:1px solid #333;border-radius:8px;margin:0 0 14px;padding:10px 12px}
 legend{color:#8ab}label{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:6px 0}
 input,select,button{font:inherit;background:#222;color:#ddd;border:1px solid #444;border-radius:6px;padding:5px 8px}
-input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre-wrap;font:13px monospace;color:#9c9}
+input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}.it{display:flex;align-items:center;gap:10px;padding:5px 0;border-top:1px solid #222;color:inherit;text-decoration:none}a.it:hover{background:#1a1a1a}
+.it img,.ph{width:44px;height:44px;border-radius:4px;background:#222;flex:none;object-fit:cover}.ph{display:flex;align-items:center;justify-content:center;color:#678;font-size:20px}.r{border-radius:50%!important}
+.tx{flex:1;min-width:0}.tx div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tabs{display:flex;gap:6px;margin:10px 0 6px}.tabs button{flex:1}.tabs .on{background:#246;border-color:#48a;color:#fff}
+#st{white-space:pre-wrap;font:13px monospace;color:#9c9}
 </style></head><body><h1 id="h">Phosphor</h1>
 <fieldset><legend>Now</legend><div id="st">...</div></fieldset>
 <fieldset><legend>Radio</legend>
@@ -222,7 +225,7 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}#st{white-space:pre
 <label>Track <span><button onclick="mc({op:'prev'})">&#9664;&#9664;</button> <button onclick="mc({op:'pause'})">&#9654; / &#10074;&#10074;</button> <button onclick="mc({op:'next'})">&#9654;&#9654;</button></span></label>
 <label>Seek <span><button onclick="mc({op:'seek',d:-60})">-1 min</button> <button onclick="mc({op:'seek',d:-10})">-10 s</button> <button onclick="mc({op:'seek',d:10})">+10 s</button> <button onclick="mc({op:'seek',d:60})">+1 min</button></span></label>
 <label>Shuffle <input type="checkbox" id="mshuf" onchange="mc({op:'shuffle',on:this.checked?1:0})"></label>
-<label>Search <input id="mq" placeholder="title, artist, album" style="flex:1" onkeydown="if(event.key=='Enter')mfind(tdOn&&(!mReady||inTd)?'tidal':'server')"><button id="mfs" onclick="mfind('server')">On the server</button> <button id="mft" onclick="mfind('tidal')">On Tidal</button></label>
+<label>Search <input id="mq" placeholder="artist, album or title" style="flex:1" onkeydown="if(event.key=='Enter')mfind(tdOn&&(!mReady||inTd)?'tidal':'server')"><button id="mfs" onclick="mfind('server')">On the server</button> <button id="mft" onclick="mfind('tidal')">On Tidal</button></label>
 <div id="mlist"></div>
 <label>Server <span id="msrv" class="k" style="flex:1;margin-left:8px"></span><button onclick="mc({op:'search'})">Search</button></label>
 <label>Address <input id="maddr" placeholder="192.168.1.5:8200" style="flex:1"><button onclick="mc({op:'addr',a:$('maddr').value})">Use</button></label>
@@ -330,30 +333,38 @@ function rhit(i,add){const s=hits[i];rc(add?{add:1,name:s.name.trim(),url:s.url_
 function fmt(s){return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
 let tdOn=0,mReady=0,inTd=0;
 function mfind(w){if($('mq').value.trim().length>1)mc({op:'find',q:$('mq').value,in:w})}
-function mshow(m){tdOn=m.tidal.st==3;mReady=m.ready;inTd=m.td;$('mfs').style.display=mReady?'':'none';$('mft').style.display=tdOn?'':'none';
+let ml=[],mgen=0,mq='',mlh='';
+function mtab(k){mc({op:'find',q:mq,in:inTd?'tidal':'server',k:k})}
+function mrow(e,i,on){const p=/^https?:\/\//.test(e.p||'')?`<img class="${e.k}" src="${esc(e.p)}" loading="lazy" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">`
+:`<span class="ph ${e.k}">${e.k=='r'||!e.f?'&#9834;':e.k=='a'?'&#9678;':'&#128193;'}</span>`;
+const t=`${p}<div class="tx"><div>${on?'&#9654; ':''}${esc(e.t)}</div>${e.a?`<div class="k">${esc(e.a)}${e.b?' &middot; '+esc(e.b):''}</div>`:''}</div>`;
+return e.f?`<a href="#" class="it" onclick="mc({op:'open',i:${i}});return false">${t}<span class="k">&#8250;</span></a>`
+:`<div class="it">${t}<span class="k">${e.d?fmt(e.d):''}</span><button onclick="mc({op:'play',i:${i}})">&#9654;</button></div>`}
+function mshow(m){if(m.list){ml=m.list;mgen=m.gen}else m.list=ml;mq=m.q;
+tdOn=m.tidal.st==3;mReady=m.ready;inTd=m.td;$('mfs').style.display=mReady?'':'none';$('mft').style.display=tdOn?'':'none';
 $('mnow').textContent=m.now?`${m.playing?(m.paused?'paused':'playing'):'stopped'}: ${m.now}${m.dur?'  '+fmt(m.pos)+' / '+fmt(m.dur):''}`:'nothing plays';
 $('msrv').textContent=m.server||'none chosen';$('mshuf').checked=!!m.shuffle;
 $('msrvs').innerHTML=(m.searching?'<div class="k">searching ...</div>':'')+(m.ready?'':m.servers.map((s,i)=>`<label><span>${esc(s)}</span><button onclick="mc({op:'server',i:${i}})">Use</button></label>`).join(''))+(m.error?`<div class="k">${esc(m.error)}</div>`:'');
 $('mpods').innerHTML=(m.adding?'<div class="k">adding the podcast ...</div>':'')+m.pods.map((p,i)=>`<label><span>${esc(p)}</span><button onclick="if(confirm('Remove this podcast?'))mc({op:'pdel',i:${i}})">Remove</button></label>`).join('');
 tshow(m.tidal);
-if(!m.ready&&!m.pod){$('mlist').innerHTML='';return}
+if(!m.ready&&!m.pod){$('mlist').innerHTML=mlh='';return}
 let h=`<div class="k">${m.path.map(esc).join(' / ')}</div>`;
 if(m.depth)h+=`<label><span><button onclick="mc({op:'up'})">&#8592; up</button> <button onclick="mc({op:'home'})">top</button></span></label>`;
+if(m.find)h+=`<div class="tabs">${[['r','Artists'],['a','Albums'],['t','Tracks']].map(x=>`<button class="${m.find==x[0]?'on':''}" onclick="mtab('${x[0]}')">${x[1]}</button>`).join('')}</div>`;
 if(m.loading)h+='<div class="k">loading ...</div>';else{
 if(m.tracks)h+=`<label><span><button onclick="mc({op:'all'})">Play all</button> <button onclick="mc({op:'all',sh:1})">Shuffle all</button></span></label>`;
-m.list.forEach((e,i)=>{h+=e.f?`<label><span><a href="#" style="color:#9cf" onclick="mc({op:'open',i:${i}});return false">&#128193; ${esc(e.t)}</a></span></label>`
-:`<label><span>${e.on?'&#9654; ':''}${esc(e.t)} <span class="k">${esc(e.a)}${e.d?' '+fmt(e.d):''}</span></span><button onclick="mc({op:'play',i:${i}})">&#9654;</button></label>`});
+if(m.find&&m.list.length)h+=`<div class="k">${m.total} on ${m.td?'Tidal':esc(m.server)}</div>`;
+m.list.forEach((e,i)=>h+=mrow(e,i,i==m.on));
 if(m.start>0||m.start+m.list.length<m.total)h+=`<label><span class="k">${m.start+1}-${m.start+m.list.length} of ${m.total}</span><span>`+
 (m.start>0?`<button onclick="mc({op:'page',d:-1})">&#8592;</button> `:'')+(m.start+m.list.length<m.total?`<button onclick="mc({op:'page',d:1})">&#8594;</button>`:'')+'</span></label>';
-const on=m.td?'Tidal':esc(m.server);if(m.find&&m.list.length)h=`<div class="k">${m.total} found on ${on}</div>`+h;
-if(!m.list.length)h+=m.find?`<label><span class="k">nothing found on ${on}</span>${m.td?(mReady?`<button onclick="mfind('server')">Try the server</button>`:''):(tdOn?`<button onclick="mfind('tidal')">Try Tidal</button>`:'')}</label>`:'<div class="k">empty</div>'}
-$('mlist').innerHTML=h}
+const on=m.td?'Tidal':esc(m.server);if(!m.list.length)h+=m.find?`<label><span class="k">nothing found on ${on}</span>${m.td?(mReady?`<button onclick="mfind('server')">Try the server</button>`:''):(tdOn?`<button onclick="mfind('tidal')">Try Tidal</button>`:'')}</label>`:'<div class="k">empty</div>'}
+if(h!=mlh)$('mlist').innerHTML=mlh=h}
 let tdh='';
 function tshow(t){$('td').textContent=(t.busy?'asking Tidal ...':t.st==0?'no client ID yet':t.st==1?'not logged in':t.st==2?`Open the link, log in at Tidal and allow the device. Code ${t.code}, ${t.left} s left.`:'connected'+(t.fmt?', last track: '+t.fmt:''))+(t.err?'  -  '+t.err:'');
 $('tdq').checked=!!t.flac;
 const h=t.st==1&&!t.busy?`<label><span></span><button onclick="mc({op:'tlogin'})">Log in</button></label>`:t.st==2&&t.link.startsWith('https://link.tidal.com')?`<label><a target="_blank" rel="noopener noreferrer" style="color:#9cf" href="${encodeURI(t.link)}">${esc(t.link)}</a><button onclick="mc({op:'tlogout'})">Cancel</button></label>`:t.st==3?`<label><span><button onclick="mc({op:'tidal'})">Open</button></span><button onclick="if(confirm('Log out of Tidal?'))mc({op:'tlogout'})">Log out</button></label>`:'';
 if(h!=tdh)$('tdb').innerHTML=tdh=h}
-function mpoll(){if(!busy)fetch('/music').then(r=>r.json()).then(mshow).catch(()=>{})}
+function mpoll(){if(!busy)fetch('/music?g='+mgen).then(r=>r.json()).then(mshow).catch(()=>{})}
 function mc(o){fetch('/music',{method:'POST',body:new URLSearchParams(o)}).then(r=>r.json()).then(mshow)}
 const DAYS=['every day','Mon-Fri','Sat-Sun','once'];let aEdit=false;
 function ashow(a){$('slp').textContent=(a.sleep?a.sleep+' min left':'off')+(a.standby?'  (standby)':'')+(a.ringing?'  RINGING':'');
@@ -622,7 +633,8 @@ struct Net {
     }
   }
 
-  String musicJson() {
+  /** known: the list the page already has (its "gen"): then not once more. */
+  String musicJson(uint32_t known = 0) {
     String j = "{\"ready\":" + String(music.ready() ? 1 : 0) + ",\"server\":\"";
     jsonEscape(j, music.serverName);
     j += "\",\"searching\":" + String(music.searching ? 1 : 0) + ",\"error\":\"";
@@ -635,7 +647,14 @@ struct Net {
     j += "],\"depth\":" + String(music.depth) + ",\"loading\":" + String(music.loading ? 1 : 0);
     j += ",\"start\":" + String(music.start) + ",\"total\":" + String(music.total);
     j += ",\"shuffle\":" + String(music.shuffle ? 1 : 0) + ",\"pod\":" + String(music.inPods() ? 1 : 0) +
-         ",\"td\":" + String(music.inTidal() ? 1 : 0) + ",\"find\":" + String(Music::isSearch(music.listId) ? 1 : 0);
+         ",\"td\":" + String(music.inTidal() ? 1 : 0);
+    // A search: what for (r artists, a albums, t tracks) and the words.
+    bool sr = Music::isSearch(music.listId);
+    j += ",\"find\":\"";
+    if (sr) j += Music::searchKind(music.listId);
+    j += "\",\"q\":\"";
+    if (sr) jsonEscape(j, Music::searchWords(music.listId));
+    j += "\"";
     j += ",\"adding\":" + String(music.feedAdding ? 1 : 0) + ",\"pods\":[";
     for (int i = 0; i < music.feedCount; i++) { if (i) j += ','; j += '"'; jsonEscape(j, music.feeds[i].name); j += '"'; }
     // Never the client ID, its secret or a token: the page has no password.
@@ -646,24 +665,34 @@ struct Net {
     j += "\",\"asked\":" + String(tidal.netAsked) + ",\"fails\":" + String(tidal.netFails) + ",\"net\":\""; jsonEscape(j, tidal.net);
     j += "\",\"fmt\":\""; jsonEscape(j, tidal.lastFormat);
     j += "\",\"err\":\""; jsonEscape(j, tidal.error);
-    j += "\"},\"list\":[";
+    j += "\"}";
     bool tracks = false;
+    int on = -1;
     if (music.lock) xSemaphoreTake(music.lock, portMAX_DELAY);
+    bool whole = !known || known != music.listGen;
+    if (whole) j += ",\"gen\":" + String(music.listGen) + ",\"list\":[";
     for (int i = 0; i < music.count; i++) {
       const MEntry &e = music.list[i];
+      if (!e.folder) {
+        tracks = true;
+        if (radio.music && radio.playing && !strcmp(e.url, radio.url)) on = i;
+      }
+      if (!whole) continue;
       if (i) j += ',';
       j += "{\"t\":\""; jsonEscape(j, e.title);
       j += "\",\"f\":" + String(e.folder ? 1 : 0);
-      if (!e.folder) {
-        tracks = true;
-        j += ",\"a\":\""; jsonEscape(j, e.artist);
-        j += "\",\"d\":" + String(e.durS);
-        j += ",\"on\":" + String(radio.music && radio.playing && !strcmp(e.url, radio.url) ? 1 : 0);
-      }
+      j += ",\"k\":\"";
+      if (e.kind) j += e.kind;
+      j += "\",\"a\":\""; jsonEscape(j, e.artist);
+      j += "\",\"b\":\""; jsonEscape(j, e.album);
+      j += "\",\"p\":\""; jsonEscape(j, e.art);
+      j += "\"";
+      if (!e.folder) j += ",\"d\":" + String(e.durS);
       j += '}';
     }
     if (music.lock) xSemaphoreGive(music.lock);
-    j += "],\"tracks\":" + String(tracks ? 1 : 0) + ",\"now\":\"";
+    if (whole) j += "]";
+    j += ",\"on\":" + String(on) + ",\"tracks\":" + String(tracks ? 1 : 0) + ",\"now\":\"";
     if (radio.music && radio.source == SRC_RADIO) jsonEscape(j, radio.streamTitle);
     j += "\",\"playing\":" + String(radio.music && radio.playing ? 1 : 0) + ",\"paused\":" + String(radio.paused ? 1 : 0);
     j += ",\"pos\":" + String(radio.position()) + ",\"dur\":" + String(radio.music ? radio.durS : 0) + "}";
@@ -975,7 +1004,7 @@ struct Net {
         else if (op == "prev") music.prev();
         else if (op == "pause") { if (radio.music && radio.playing) radio.pause(); else if (music.hasNow) music.again(); }
         else if (op == "shuffle") music.setShuffle(web->arg("on").toInt() != 0);
-        else if (op == "find") { String w = web->arg("q"); w.trim(); w.toLowerCase(); if (w.length() >= 2) music.find(w.substring(0, 40).c_str(), web->arg("in") == "tidal" ? Music::W_TIDAL : web->arg("in") == "server" ? Music::W_SERVER : Music::W_HERE); }
+        else if (op == "find") { String w = web->arg("q"); w.trim(); w.toLowerCase(); if (w.length() >= 2) music.find(w.substring(0, 40).c_str(), web->arg("in") == "tidal" ? Music::W_TIDAL : web->arg("in") == "server" ? Music::W_SERVER : Music::W_HERE, web->arg("k")[0]); }
         else if (op == "seek" && radio.music && radio.playing) radio.seek((uint32_t)max<int32_t>(0, (int32_t)radio.position() + web->arg("d").toInt()));
         else if (op == "pods") music.openPods(0);
         else if (op == "padd") music.addFeed(web->arg("u").c_str());
@@ -991,7 +1020,7 @@ struct Net {
         }
         delay(40);   // the music task picks it up (loading, searching)
       }
-      web->send(200, "application/json", musicJson());
+      web->send(200, "application/json", musicJson(web->method() == HTTP_GET ? strtoul(web->arg("g").c_str(), nullptr, 10) : 0));
     });
     web->on("/radio", HTTP_ANY, [this]() {
       if (web->method() == HTTP_POST) {

@@ -220,18 +220,26 @@ struct Tidal {
     const char *a = strlen(id) > 5 ? id + 5 : "";           // after "#tdl:"
     String path;
     char kind = 't';                                        // the folder holds tracks, albums, playlists or artists
+    int heads = 0;                                          // entries of our own before Tidal's
     String me = "users/" + userId;
     const char *Newest = "&order=DATE&orderDirection=DESC";
     if (!strcmp(a, "fav")) path = me + "/favorites/tracks?x=1" + Newest;
     else if (!strcmp(a, "alb")) { path = me + "/favorites/albums?x=1" + Newest; kind = 'a'; }
     else if (!strcmp(a, "pls")) { path = me + "/playlistsAndFavoritePlaylists?x=1" + Newest; kind = 'p'; }
     else if (!strcmp(a, "art")) { path = me + "/favorites/artists?x=1" + Newest; kind = 'r'; }
-    else if (a[0] == '?') path = "search/tracks?query=" + enc(a + 1);
+    else if (a[0] == '?') {                                 // "?r:words": artists; a: albums; t: tracks
+      kind = a[1] && a[2] == ':' ? a[1] : 't';
+      path = String("search/") + (kind == 'r' ? "artists" : kind == 'a' ? "albums" : "tracks") + "?query=" + enc(a[1] && a[2] == ':' ? a + 3 : a + 1);
+    }
     else if (!strncmp(a, "a:", 2)) path = "albums/" + enc(a + 2) + "/tracks?x=1";
     else if (!strncmp(a, "p:", 2)) path = "playlists/" + enc(a + 2) + "/tracks?x=1";
-    else if (!strncmp(a, "r:", 2)) path = "artists/" + enc(a + 2) + "/toptracks?x=1";
+    // An artist: the albums, and before them two folders with the best known tracks and the short records.
+    else if (!strncmp(a, "r:", 2)) { path = "artists/" + enc(a + 2) + "/albums?x=1"; kind = 'a'; heads = 2; }
+    else if (!strncmp(a, "s:", 2)) { path = "artists/" + enc(a + 2) + "/albums?filter=EPSANDSINGLES"; kind = 'a'; }
+    else if (!strncmp(a, "h:", 2)) path = "artists/" + enc(a + 2) + "/toptracks?x=1";
     else { snprintf(error, sizeof error, "no such folder"); return -1; }
-    path += "&limit=" + String(max) + "&offset=" + String(from);
+    int own = max_(heads - from, 0);
+    path += "&limit=" + String(max - own) + "&offset=" + String(max_(from - heads, 0));
 
     JsonDocument filter;
     filter["totalNumberOfItems"] = true;
@@ -243,8 +251,15 @@ struct Tidal {
     int code = get(path, doc, &filter);
     if (code == 404) snprintf(error, sizeof error, "No longer on Tidal");   // a favourite can outlive its album
     if (code != 200) return -1;
-    totalOut = doc["totalNumberOfItems"] | 0;
+    totalOut = (doc["totalNumberOfItems"] | 0) + heads;
     int n = 0;
+    for (int h = from; h < heads; h++) {
+      MEntry &e = out[n++];
+      memset(&e, 0, sizeof e);
+      e.folder = true;
+      snprintf(e.id, sizeof e.id, "#tdl:%c:%s", h ? 's' : 'h', a + 2);
+      snprintf(e.title, sizeof e.title, "%s", h ? "EPs and singles" : "Top tracks");
+    }
     for (JsonObject w : doc["items"].as<JsonArray>()) {
       if (n >= max) break;
       JsonObject it = w;
@@ -273,14 +288,22 @@ struct Tidal {
       } else {
         e.folder = true;
         snprintf(e.id, sizeof e.id, "#tdl:%c:%s", kind, key.c_str());
-        if (kind == 'a' && who.length()) snprintf(e.title, sizeof e.title, "%s - %s", who.c_str(), title);
-        else snprintf(e.title, sizeof e.title, "%s", title);
+        e.kind = kind;
+        snprintf(e.title, sizeof e.title, "%s", title);
+        if (kind == 'a') {
+          snprintf(e.artist, sizeof e.artist, "%s", who.c_str());
+          snprintf(e.album, sizeof e.album, "%.4s", it["releaseDate"] | "");      // a folder has the year here
+        }
+        String c = it[kind == 'a' ? "cover" : kind == 'r' ? "picture" : "squareImage"] | "";
+        c.replace("-", "/");
+        if (c.length()) snprintf(e.art, sizeof e.art, "https://resources.tidal.com/images/%s/160x160.jpg", c.c_str());
       }
     }
     return n;
   }
+  static int max_(int x, int y) { return x > y ? x : y; }
   static void fields(JsonObject f) {
-    for (const char *k : {"id", "uuid", "title", "name", "version", "duration"}) f[k] = true;
+    for (const char *k : {"id", "uuid", "title", "name", "version", "duration", "cover", "picture", "squareImage", "releaseDate"}) f[k] = true;
     f["artist"]["name"] = true;
     f["artists"][0]["name"] = true;
     f["album"]["title"] = true;

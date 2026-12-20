@@ -37,6 +37,7 @@ struct MEntry {
   char art[MusicArtLen];     // the album art, if the server has one
   uint32_t durS;
   bool folder;
+  char kind;                // folders: r = an artist, a = an album, p = a playlist, else 0
 };
 
 struct MServer {
@@ -72,7 +73,8 @@ struct Music {
   static const int MaxDepth = 10;
   Crumb path[MaxDepth];
   int depth = 0;
-  char oldTitle[48] = "";            // of the search a new one replaces, should that fail
+  char oldTitle[48] = "";            // what a new search replaces, should that fail
+  int oldDepth = 0;
   volatile bool pushed = false;       // a folder is being opened: its crumb goes again if that fails
   int restoreSel = -1;              // after going up: where the cursor was
 
@@ -113,6 +115,7 @@ struct Music {
   void begin() {
     if (!psramFound()) return;
     list = (MEntry *)heap_caps_calloc(MusicPage, sizeof(MEntry), MALLOC_CAP_SPIRAM);
+    listGen = esp_random() | 1;                          // a web page that outlives a restart must not take it for its old list
     q = (MEntry *)heap_caps_calloc(MusicPage, sizeof(MEntry), MALLOC_CAP_SPIRAM);
     found = (MServer *)heap_caps_calloc(8, sizeof(MServer), MALLOC_CAP_SPIRAM);
     feeds = (MFeed *)heap_caps_calloc(FeedMax, sizeof(MFeed), MALLOC_CAP_SPIRAM);
@@ -188,9 +191,9 @@ struct Music {
     if (s < 0 || s >= total || loading) return;
     browse(listId, s);
   }
-  void browse(const char *id, int from) {
+  void browse(const char *id, int from, bool orTracks = false) {
     loading = true;
-    send(M_BROWSE, from, 0, id);
+    send(M_BROWSE, from, orTracks, id);
   }
   /** Plays track i of the list shown, and the folder's tracks after it (shuffled: all of them, i first). */
   void play(int i) { send(M_PLAY, i, 0); }
@@ -199,21 +202,34 @@ struct Music {
   void next() { send(M_NEXT); }
   /** The track that played, on from where it stopped (from its start if it had ended). */
   void again() { send(M_AGAIN); }
+  // A search's id: "?<kind>:<words>" on the server, "#tdl:?<kind>:<words>" on Tidal; kind r artists, a albums, t tracks.
   static bool isSearch(const char *id) { return id[0] == '?' || !strncmp(id, "#tdl:?", 6); }
+  static const char *afterMark(const char *id) { return id + (id[0] == '?' ? 1 : 6); }
+  static char searchKind(const char *id) { const char *q = afterMark(id); return (*q == 'r' || *q == 'a') && q[1] == ':' ? *q : 't'; }
+  static const char *searchWords(const char *id) { const char *q = afterMark(id); return *q && q[1] == ':' ? q + 2 : q; }
+  /** The list mixes artists: an album needs its artist's name next to it. */
+  bool mixed() const { return isSearch(listId) || !strcmp(listId, "#tdl:alb"); }
   enum Where : uint8_t { W_HERE, W_SERVER, W_TIDAL };
-  /** Tracks whose title, artist or album contain the words, on the server or Tidal (W_HERE: where the list shown is
-      from); a folder below this one. A search after a search takes its place. */
-  void find(const char *words, uint8_t where = W_HERE) {
+  /** Artists, albums or tracks (title, artist or album) with the words, on the server or Tidal (W_HERE: where the list
+      shown is from); a folder below this one. A search after a search takes its place. kind 0: artists, or tracks if
+      there is none. */
+  void find(const char *words, uint8_t where = W_HERE, char kind = 0) {
     bool td = where == W_HERE ? inTidal() : where == W_TIDAL;
     if (loading || !words[0]) return;
     if (td ? !tidal.linked() : !ready()) { snprintf(error, sizeof error, td ? "not logged in at Tidal" : "no server chosen"); return; }
+    snprintf(oldTitle, sizeof oldTitle, "%s", listTitle);
+    oldDepth = depth;
     if (!ready() && !inPods()) depth = 0;                  // nothing open yet: nothing to go back to
-    else if (!isSearch(listId)) pushCrumb(-1);
-    else snprintf(oldTitle, sizeof oldTitle, "%s", listTitle);
+    else if (!leaveSearch()) pushCrumb(-1);
     snprintf(listTitle, sizeof listTitle, "\"%s\"", words);
     char id[MusicIdLen];
-    snprintf(id, sizeof id, "%s?%s", td ? "#tdl:" : "", words);
-    browse(id, 0);
+    snprintf(id, sizeof id, "%s?%c:%s", td ? "#tdl:" : "", kind == 'a' || kind == 't' ? kind : 'r', words);
+    browse(id, 0, kind == 0);
+  }
+  /** In a search, or in a folder opened from one: back to where the search was started. */
+  bool leaveSearch() {
+    for (int i = 0; i < depth; i++) if (isSearch(path[i].id)) { depth = i; return true; }
+    return isSearch(listId);
   }
   /** The podcasts (below the server's top folder, or on their own without a server). */
   void openPods(int menuSel) { openOwn("#pod", "Podcasts", menuSel); }
@@ -221,8 +237,9 @@ struct Music {
   void openTidal(int menuSel) { openOwn("#tdl", "Tidal", menuSel); }
   void openOwn(const char *id, const char *title, int menuSel) {
     if (loading) return;
+    bool left = leaveSearch();
     if (!ready()) depth = 0;
-    else if (!inPods() && !isSearch(listId)) pushCrumb(menuSel);
+    else if (!left && !inPods()) pushCrumb(menuSel);
     else while (depth > 0 && path[depth - 1].id[0] == '#') depth--;   // from deep inside, or from the other one
     snprintf(listTitle, sizeof listTitle, "%s", title);
     browse(id, 0);
@@ -264,6 +281,7 @@ struct Music {
   /** Forgets the server (the menu then searches again). */
   void forget() {
     ctl[0] = 0; serverName[0] = 0; count = 0; depth = 0; foundCount = 0;
+    listGen++;
     Preferences p;
     p.begin("music", false);
     p.remove("ctl");
@@ -288,7 +306,7 @@ struct Music {
       switch (c.op) {
         case M_SEARCH: doSearch(); searching = false; break;
         case M_ADDRESS: doAddress(c.s); searching = false; break;
-        case M_BROWSE: doBrowse(c.s, c.a); loading = false; break;
+        case M_BROWSE: doBrowse(c.s, c.a, c.b != 0); loading = false; break;
         case M_PLAY: doPlay(c.a, c.b != 0); break;
         case M_NEXT: step(1, false); break;
         case M_PREV: step(-1, false); break;
@@ -566,6 +584,8 @@ struct Music {
     return 0;
   }
 
+  char searchIn[8] = "0";            // the server's folder the search shown looks in
+
   /** Browse: one page of a folder into out (at most max entries); -1 on failure, else the count. */
   int browseInto(const char *id, int from, MEntry *out, int max, int &totalOut) {
     if (!strcmp(id, "#pod")) return feedList(from, out, max, totalOut);
@@ -578,28 +598,41 @@ struct Music {
     if (!ready()) { snprintf(error, sizeof error, "no server chosen"); return -1; }
     char body[1500];
     if (id[0] == '?') {
-      // Search: audio tracks with each word in the title, the artist or the album, so "artist title" finds it too
-      // (quotes would end the string).
-      String w = id + 1;
+      // Tracks with each word in the title, the artist or the album, so "artist title" finds it too; albums with each
+      // word in the title or the artist; artists by name (quotes would end the string).
+      String w = searchWords(id);
+      char kind = searchKind(id);
       w.replace("\"", "");
       w.replace("\\", "");
       w.trim();
-      String crit = "upnp:class derivedfrom \"object.item.audioItem\"";
+      String crit = String("upnp:class derivedfrom \"") +
+                    (kind == 'r' ? "object.container.person" : kind == 'a' ? "object.container.album" : "object.item.audioItem") + "\"";
       for (int k = 0; k < 4 && w.length(); k++) {
         int sp = k < 3 ? w.indexOf(' ') : -1;              // from the fourth on they stay together
         String one = sp < 0 ? w : w.substring(0, sp);
         w = sp < 0 ? "" : w.substring(sp + 1);
         w.trim();
-        crit += " and (dc:title contains \"" + one + "\" or upnp:artist contains \"" + one + "\" or upnp:album contains \"" + one + "\")";
+        crit += " and (dc:title contains \"" + one + "\"";
+        if (kind != 'r') crit += " or upnp:artist contains \"" + one + "\"";
+        if (kind == 't') crit += " or upnp:album contains \"" + one + "\"";
+        crit += ")";
       }
+      // MiniDLNA lists an artist once more in every genre: its own folders "Artist" (1$6) and "Album" (1$7) have each
+      // once. A server without them refuses, then everywhere.
+      if (from == 0) strcpy(searchIn, kind == 'r' ? "1$6" : kind == 'a' ? "1$7" : "0");
+      for (;;) {
       snprintf(body, sizeof body,
                "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
                "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:Search "
-               "xmlns:u=\"urn:schemas-upnp-org:service:ContentDirectory:1\"><ContainerID>0</ContainerID>"
+               "xmlns:u=\"urn:schemas-upnp-org:service:ContentDirectory:1\"><ContainerID>%s</ContainerID>"
                "<SearchCriteria>%s</SearchCriteria><Filter>*</Filter><StartingIndex>%d</StartingIndex>"
                "<RequestedCount>%d</RequestedCount><SortCriteria></SortCriteria></u:Search></s:Body></s:Envelope>",
-               xmlEscape(crit.c_str()).c_str(), from, max);
-      return parseDidl(body, "Search", out, max, totalOut);
+               searchIn, xmlEscape(crit.c_str()).c_str(), from, max);
+        int n = parseDidl(body, "Search", out, max, totalOut);
+        if (n >= 0 || from > 0 || !strcmp(searchIn, "0")) return n;
+        strcpy(searchIn, "0");
+        error[0] = 0;
+      }
     }
     snprintf(body, sizeof body,
              "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
@@ -635,7 +668,14 @@ struct Music {
       e.folder = folder;
       snprintf(e.id, sizeof e.id, "%s", attr(el, "id").c_str());
       snprintf(e.title, sizeof e.title, "%s", tag(el, "title", end).c_str());
-      if (!folder) {
+      if (folder) {
+        String cls = tag(el, "class", end);
+        e.kind = cls.indexOf("musicArtist") >= 0 ? 'r' : cls.indexOf("musicAlbum") >= 0 ? 'a' : 0;
+        if (e.kind == 'a') {
+          snprintf(e.artist, sizeof e.artist, "%s", tag(el, "artist", end).c_str());
+          snprintf(e.art, sizeof e.art, "%s", tag(el, "albumArtURI", end).c_str());
+        }
+      } else {
         String artist = tag(el, "artist", end);
         if (!artist.length()) artist = tag(el, "creator", end);
         snprintf(e.artist, sizeof e.artist, "%s", artist.c_str());
@@ -665,6 +705,7 @@ struct Music {
       // A search finds a track once in every view of the server (folders, artist, album): once is enough.
       bool dup = false;
       for (int k = 0; k < n && !folder; k++) if (!out[k].folder && !strcmp(out[k].url, e.url)) dup = true;
+      if (folder && e.kind == 'r') for (int k = 0; k < n; k++) if (out[k].kind == 'r' && !strcmp(out[k].title, e.title)) dup = true;
       if (e.id[0] && !dup) n++;
       p = end;
     }
@@ -788,7 +829,8 @@ struct Music {
     return n;
   }
 
-  void doBrowse(const char *id, int from) {
+  /** orTracks: an artist search that finds nobody becomes one for tracks. */
+  void doBrowse(const char *id, int from, bool orTracks = false) {
     bool deeper = pushed;
     pushed = false;
     error[0] = 0;
@@ -796,6 +838,13 @@ struct Music {
     if (!tmp) { snprintf(error, sizeof error, "no memory"); return; }
     int tot = 0;
     int n = browseInto(id, from, tmp, MusicPage, tot);
+    char tracksId[MusicIdLen];
+    if (n == 0 && orTracks && searchKind(id) == 'r') {
+      snprintf(tracksId, sizeof tracksId, "%s", id);
+      tracksId[afterMark(id) - id] = 't';
+      id = tracksId;
+      n = browseInto(id, from, tmp, MusicPage, tot);
+    }
     if (n >= 0) {
       xSemaphoreTake(lock, portMAX_DELAY);
       memcpy(list, tmp, sizeof(MEntry) * n);
@@ -815,8 +864,9 @@ struct Music {
         restoreSel = c.sel;
         listGen++;
         toast(error);
-      } else if (isSearch(id) && isSearch(listId) && strcmp(id, listId) && oldTitle[0]) {
+      } else if (isSearch(id) && strcmp(id, listId) && oldTitle[0]) {
         snprintf(listTitle, sizeof listTitle, "%s", oldTitle);
+        depth = oldDepth;
         listGen++;
         toast(error);
       }

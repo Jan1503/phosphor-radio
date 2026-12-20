@@ -283,10 +283,12 @@ errors. A connection lost on the way is opened again at the right frame.
 cut, a reset or an update the track goes on there by itself (not after a crash: then it waits for a click).
 After a stop or standby a click on the main screen goes on where it stopped.
 
-**Search:** "Search" at the top folder opens the letter wheel; OK searches the server for tracks whose
-title, artist or album contain the letters (MiniDLNA: also parts of words). The hits are a folder like any
+**Search:** "Search" at the top folder opens the letter wheel; OK, then "Artists", "Albums" or "Tracks" (title, artist or
+album contain the letters; MiniDLNA: also parts of words). An artist opens the albums. The hits are a folder like any
 other: play, play all, shuffle; hold goes back. Each word may be in the title, the artist or the album. On the web
-page: the search field under "Music", with a button each for the server and Tidal. A new search replaces the last one.
+page: the search field under "Music", with a button each for the server and Tidal, and tabs for artists, albums and tracks above the hits.
+It starts with the artists; without one it shows the tracks. A new search replaces the last one. The browser loads
+the small pictures itself, from the server or Tidal.
 
 **Podcasts:** add a podcast's RSS feed on the web page ("Feed", e.g. from the podcast's page or a
 directory like fyyd.de or podcastindex.org); up to 12, HTTP or HTTPS. Menu, Music, "Podcasts" (also
@@ -299,7 +301,8 @@ WMA do not; a track that will not play is skipped, after three in a row it stops
 
 `/music` (GET) gives the server, the folder shown and what plays; POST `op=` `search`, `addr&a=host:port`,
 `server&i=`, `home`, `open&i=`, `up`, `page&d=-1|1`, `play&i=`, `all` (`&sh=1` shuffled), `next`, `prev`,
-`pause`, `shuffle&on=0|1`, `find&q=words` (`&in=server|tidal`, else where the list shown is from), `seek&d=±seconds`, `pods` (open the podcasts), `padd&u=feed URL`,
+`pause`, `shuffle&on=0|1`, `find&q=words` (`&in=server|tidal`, else where the list shown is from; `&k=r|a|t` artists, albums or
+tracks, else artists and, without any, tracks), `seek&d=±seconds`, `pods` (open the podcasts), `padd&u=feed URL`,
 `pdel&i=`.
 
 ## Tidal (N16R8 only, experimental, not supported)
@@ -313,7 +316,8 @@ you set it up, at your own risk and without support; this project has no connect
    or this repository; for the unofficial interface see [python-tidal](https://github.com/EbbLabs/python-tidal).
    An ID registered at Tidal's developer portal is reported to be refused when playing.
 2. "Log in": open the link, log in on Tidal's own page and allow the device. Your password never comes to the board.
-3. Menu, Music, "Tidal", or "Open" on the web page. "Search" there looks for tracks.
+3. Menu, Music, "Tidal", or "Open" on the web page. "Search" there looks for artists, albums
+   or tracks; an artist opens the top tracks, EPs and singles, and the albums.
 
 | | |
 |---|---|

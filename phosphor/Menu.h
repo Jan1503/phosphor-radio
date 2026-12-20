@@ -51,14 +51,15 @@ enum Scr : uint8_t {
   S_VPX, S_FAVS, S_RADIO, S_WALL, S_LAYOUTS, S_VALARM, S_PLAYBACK, // verpixeld
   S_ALARMS, S_ALARMX,                                            // the board's alarms
   S_SOUND, S_DISPLAY, S_SETUP, S_WIFI,
-  S_MUSIC                                                        // the music library (DLNA)
+  S_MUSIC,                                                       // the music library (DLNA)
+  S_MWHAT                                                        // after the letters: artists, albums or tracks
 };
 enum Id : uint8_t {
   I_NONE, I_WALLON, I_VIS, I_WALLBRIGHT, I_VSLEEP, I_ALARMON, I_ALARMTIME, I_SHUFFLE, I_REPEAT, I_REMEMBER,
   I_BASS, I_BASSF, I_TREBLE, I_BALANCE, I_STEREO, I_SPEAKER, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
   I_RPLAY, I_RSAVE, I_RREMOVE, I_RTOP, I_RGENRE, I_TOVPX, I_SLEEP,
   I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_LOGOS, I_STANDBY, I_RESTART,
-  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE, I_MFIND, I_MPODS, I_MTIDAL, I_SIGNIN, I_NET, I_NETSETUP
+  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE, I_MFIND, I_MPODS, I_MTIDAL, I_SIGNIN, I_NET, I_NETSETUP, I_MKIND
 };
 
 struct MItem {
@@ -257,7 +258,11 @@ static void build(uint8_t s) {
       }
       for (int i = 0; i < music.count; i++) {
         const MEntry &e = music.list[i];
-        if (e.folder) add(K_MUSIC, I_ENTRY, e.title, "", 1, i);
+        if (e.folder && e.artist[0] && music.mixed()) {
+          char both[NameLen];
+          snprintf(both, sizeof both, "%.30s - %s", e.artist, e.title);
+          add(K_MUSIC, I_ENTRY, both, "", 1, i);
+        } else if (e.folder) add(K_MUSIC, I_ENTRY, e.title, "", 1, i);
         else {
           bool on = radio.music && radio.playing && !strcmp(e.url, radio.url);
           if (on) snprintf(v, sizeof v, ">");
@@ -284,6 +289,13 @@ static void build(uint8_t s) {
       }
       break;
     }
+
+    case S_MWHAT:
+      g_title = "Search for";
+      add(K_ACTION, I_MKIND, "Artists", "", 0, 'r');
+      add(K_ACTION, I_MKIND, "Albums", "", 0, 'a');
+      add(K_ACTION, I_MKIND, "Tracks", "", 0, 't');
+      break;
 
     // ---- verpixeld ----
     case S_VPX:
@@ -673,6 +685,16 @@ static void activate(const MItem &it) {
         case I_MSEARCH: music.forget(); music.search(); break;
         case I_MSERVER: music.chooseServer(it.index); break;
         case I_MFIND: enter(S_RSEARCH); break;
+        case I_MKIND: {
+          // Back to the music, where the hits come as a folder (hold goes back to where it was).
+          char words[sizeof menu.query];
+          snprintf(words, sizeof words, "%s", menu.query);
+          for (char *p = words; *p; p++) *p = tolower(*p);
+          back();
+          music.find(words, Music::W_HERE, (char)it.index);
+          menu.sel = menu.top = 0;
+          break;
+        }
         case I_MPODS: music.openPods(menu.sel); menu.sel = menu.top = 0; break;
         case I_MTIDAL: music.openTidal(menu.sel); menu.sel = menu.top = 0; break;
         case I_RGENRE: {
@@ -733,13 +755,8 @@ static void wheelEvent(Ev e, int d) {
       if (c == WH_OK) {
         if (n < 2) { toast("Two letters at least"); break; }
         if (menu.wheelMusic) {
-          // Back to the music, where the hits come as a folder (hold goes back to where it was).
-          char words[sizeof menu.query];
-          snprintf(words, sizeof words, "%s", menu.query);
-          for (char *p = words; *p; p++) *p = tolower(*p);
           back();
-          music.find(words);
-          menu.sel = menu.top = 0;
+          enter(S_MWHAT);
           break;
         }
         if (!foundIsQuery() && !radio.browsing) searchNow();
