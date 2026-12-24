@@ -261,6 +261,7 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}.it{display:flex;al
 <label>Animation <select id="anim"></select></label>
 <label>Animation after <select id="animaft"><option value="1">1 min</option><option value="2">2 min</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option><option value="30">30 min</option></select></label>
 <label>Animations change <select id="scmin"><option value="0">no</option><option value="1">every minute</option><option value="5">every 5 min</option><option value="15">every 15 min</option><option value="30">every 30 min</option></select></label>
+<label>Holiday animations by themselves (24 and 31 December) <input type="checkbox" id="festive"></label>
 <label>Darker at night (22-7 h) <input type="checkbox" id="night"></label>
 <label>Station logos on Now playing (radio) <input type="checkbox" id="logos"></label>
 <label>Weather for (town, empty = none) <input id="wxplace" placeholder="e.g. Hamburg"></label>
@@ -290,14 +291,14 @@ if(s.wx)$('wx').textContent=s.wx.err?s.wx.err:s.wx.valid?`${s.wx.found}: ${s.wx.
 $('vv').textContent=s.vol;if(first||document.activeElement!==$('vol'))$('vol').value=s.vol;
 if(first){$('mute').checked=!!s.mute;$('cush').value=s.cush;$('vfd').checked=!!s.vfd;$('vfdb').value=s.vfdb;
 $('vfdk').value=s.vfdk;$('encs').value=s.encs;$('encr').checked=!!s.encr;$('name').value=s.name;$('stereo').checked=!!s.stereo;$('speaker').checked=!!s.speaker;$('bg').checked=!!s.bg;$('dupms').value=s.dupms;$('bass').value=s.bass;$('bassf').value=s.bassf;$('treble').value=s.treble;
-const vs=s.views||[];$('view').innerHTML=vs.slice(0,7).map((n,i)=>`<option value="${i}">${n}</option>`).join('');$('view').value=s.view;$('anim').innerHTML='<option value="0">off</option>'+vs.slice(7).map((n,i)=>`<option value="${i+1}">${n}</option>`).join('');$('anim').value=s.anim;$('animaft').value=s.animaft;$('scmin').value=s.scmin;$('night').checked=!!s.night;$('logos').checked=!!s.logos;$('wxplace').value=s.wx?s.wx.place:'';
+const vs=s.views||[];$('view').innerHTML=vs.slice(0,7).map((n,i)=>`<option value="${i}">${n}</option>`).join('');$('view').value=s.view;$('anim').innerHTML='<option value="0">off</option>'+vs.slice(7).map((n,i)=>`<option value="${i+1}">${n}</option>`).join('');$('anim').value=s.anim;$('animaft').value=s.animaft;$('scmin').value=s.scmin;$('night').checked=!!s.night;$('festive').checked=!!s.festive;$('logos').checked=!!s.logos;$('wxplace').value=s.wx?s.wx.place:'';
 if(!$('ssid').options.length){const o=document.createElement('option');o.textContent=s.ssid||'';$('ssid').appendChild(o)}first=false}}
 function poll(){if(!busy)fetch('/status').then(r=>r.json()).then(show).catch(()=>{})}
 function set(k,v){fetch('/set?'+k+'='+encodeURIComponent(v),{method:'POST'}).then(r=>r.json()).then(show)}
 $('vol').oninput=e=>set('vol',e.target.value);$('mute').onchange=e=>set('mute',e.target.checked?1:0);
 for(const k of['cush','vfdb','vfdk','encs','name','dupms','scmin','anim','animaft','wxplace','bass','bassf','treble'])$(k).onchange=e=>set(k,e.target.value);
 $('view').onchange=e=>fetch('/view?n='+e.target.value,{method:'POST'});
-for(const k of['vfd','encr','stereo','speaker','bg','night','logos'])$(k).onchange=e=>set(k,e.target.checked?1:0);
+for(const k of['vfd','encr','stereo','speaker','bg','night','festive','logos'])$(k).onchange=e=>set(k,e.target.checked?1:0);
 function scan(){$('scanned').textContent='scanning...';fetch('/scan').then(r=>r.json()).then(l=>{$('ssids').innerHTML='';$('scanned').innerHTML='';
 const seen={};for(const n of l.sort((a,b)=>b.rssi-a.rssi)){if(!n.ssid||seen[n.ssid])continue;seen[n.ssid]=1;
 const o=document.createElement('option');o.value=n.ssid;$('ssids').appendChild(o);
@@ -826,7 +827,7 @@ struct Net {
     j += ",\"radio\":\""; jsonEscape(j, radio.station);
     j += "\",\"radioTitle\":\""; jsonEscape(j, radio.streamTitle);
     j += "\",\"rate\":" + String(audio.rate) + ",\"pushed\":" + String(audio.pushed);
-    j += ",\"view\":" + String(cfg.view) + ",\"scmin\":" + String(cfg.sceneMin) + ",\"anim\":" + String(cfg.anim) + ",\"animaft\":" + String(cfg.animAfter) + ",\"night\":" + String(cfg.nightDim ? 1 : 0) + ",\"logos\":" + String(cfg.logos ? 1 : 0)
+    j += ",\"view\":" + String(cfg.view) + ",\"scmin\":" + String(cfg.sceneMin) + ",\"anim\":" + String(cfg.anim) + ",\"animaft\":" + String(cfg.animAfter) + ",\"night\":" + String(cfg.nightDim ? 1 : 0) + ",\"festive\":" + String(cfg.festive ? 1 : 0) + ",\"logos\":" + String(cfg.logos ? 1 : 0)
        + ",\"bass\":" + String(cfg.bass) + ",\"bassf\":" + String(cfg.bassHz) + ",\"treble\":" + String(cfg.treble);
     j += ",\"wx\":{\"place\":\""; jsonEscape(j, cfg.wxPlace.c_str());
     j += "\",\"found\":\""; jsonEscape(j, weather.placeShown);
@@ -920,7 +921,7 @@ struct Net {
         }
       web->send_P(200, "image/x-portable-bitmap", (const char *)img, sizeof img);
     });
-    // Switch the view without the encoder (also from a browser): /view?n=0..12
+    // Switch the view without the encoder (also from a browser): /view?n=0..14
     web->on("/view", HTTP_ANY, [this]() {
       if (web->hasArg("n")) {
         int n = constrain(web->arg("n").toInt(), 0, Views - 1);
@@ -935,7 +936,10 @@ struct Net {
     web->on("/preview", HTTP_ANY, [this]() {
       int n = web->hasArg("n") ? web->arg("n").toInt() : -1;
       g_previewView = n >= 0 && n < Views ? n : -1;
-      g_previewUntil = millis() + 10000;
+      // &left=<s>: New Year as if midnight were that many seconds away, up to 20 s after it (to see the countdown)
+      int left = web->hasArg("left") ? constrain(web->arg("left").toInt(), 1, 90) : 0;
+      g_previewMidnight = left ? (millis() + left * 1000) | 1 : 0;
+      g_previewUntil = millis() + (left ? left * 1000 + 20000 : 10000);
       if (g_vfdTask) xTaskNotifyGive(g_vfdTask);
       web->send(200, "text/plain", g_previewView >= 0 ? ViewNames[g_previewView] : "off");
     });
@@ -1079,6 +1083,7 @@ struct Net {
       if (web->hasArg("scmin")) { cfg.sceneMin = constrain(web->arg("scmin").toInt(), 0, 60); save = true; }
       if (web->hasArg("anim")) { cfg.anim = constrain(web->arg("anim").toInt(), 0, SceneCount); save = true; }
       if (web->hasArg("animaft")) { cfg.animAfter = constrain(web->arg("animaft").toInt(), 1, 60); save = true; }
+      if (web->hasArg("festive")) { cfg.festive = web->arg("festive").toInt() != 0; save = true; }
       if (web->hasArg("night")) { cfg.nightDim = web->arg("night").toInt() != 0; save = true; }
       if (web->hasArg("bass")) { cfg.bass = constrain(web->arg("bass").toInt(), -6, 6); audio.eqDirty = true; save = true; }
       if (web->hasArg("treble")) { cfg.treble = constrain(web->arg("treble").toInt(), -6, 6); audio.eqDirty = true; save = true; }

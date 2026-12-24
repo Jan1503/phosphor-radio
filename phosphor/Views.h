@@ -6,10 +6,11 @@
 static inline float dbOf(float x) { return 20.0f * log10f(x + 1e-6f); }
 
 // Every full-screen picture the display can show (Display -> View; /view?n=). 7 and up are the scenes.
-static const int Views = 13;
+static const int Views = 15;
 static const char *const ViewNames[Views] = {"Now playing", "VU needles", "LED meter", "Spectrum", "Scope",
                                              "Goniometer", "Clock", "Dolphins", "Mountains", "City",
-                                             "Underwater", "3D spectrum", "Race track"};
+                                             "Underwater", "3D spectrum", "Race track", "Christmas",
+                                             "New Year"};
 
 static void dottedH(U8G2 &g, int x0, int x1, int y, int step) { for (int x = x0; x <= x1; x += step) g.drawPixel(x, y); }
 static void dottedV(U8G2 &g, int x, int y0, int y1, int step) { for (int y = y0; y <= y1; y += step) g.drawPixel(x, y); }

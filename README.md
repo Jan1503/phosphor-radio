@@ -40,7 +40,7 @@ connected. Look [here](case/README.md#antenna) for the wire bridge that switches
 | **AirPlay** | Shows up in the AirPlay list of iPhone, iPad and Mac (AirPlay 1 / RAOP, ALAC). Song, artist, cover and time from the phone; volume both ways; play/pause and next from the knob. |
 | **Tidal** (experimental, not supported) | Your own tracks, albums, playlists and artists with a Tidal subscription, and a search. Unofficial and off until you set it up: [read this first](#tidal-experimental-not-supported). |
 | **verpixeld** | Still the speaker it started as: [verpixeld](https://github.com/Jan1503/verpixeld) finds it like its other audio boards and streams to it ([PixTone](https://github.com/Jan1503/pixtone) over UDP), with title, clock and the wall visualizer. |
-| **Display** | 7 views (now playing, VU needles, LED meter, spectrum, scope, goniometer, big clock) and 6 animations that take over after a few quiet minutes. Burn-in aware: nothing stands still for long. |
+| **Display** | 7 views (now playing, VU needles, LED meter, spectrum, scope, goniometer, big clock) and 6 animations that take over after a few quiet minutes, plus Christmas and New Year (with a countdown), by themselves on 24 and 31 December if you like. Burn-in aware: nothing stands still for long. |
 | **Clock and alarm** | Two alarms with fade-in (station, music or beep), snooze, sleep timer that fades out over 5 minutes, a dim standby clock, the weather from open-meteo.com on the idle clocks. |
 | **Smoke alarm** | With verpixeld and Home Assistant: a smoke detector going off takes over everything, with the room on the display and loud beeps. An extra, no replacement for the detectors. |
 | **Songs played** | The last 40 titles with the time, from the radio and from AirPlay: "what was that song?" |
@@ -62,6 +62,8 @@ connected. Look [here](case/README.md#antenna) for the wire bridge that switches
 | Dolphins | Mountains | City |
 | ![Underwater](docs/img/underwater.png) | ![3D spectrum](docs/img/spectrum3d.png) | ![Race track](docs/img/racetrack.png) |
 | Underwater | 3D spectrum | Race track |
+| ![Christmas](docs/img/christmas.png) | ![Countdown](docs/img/countdown.png) | ![New Year](docs/img/newyear.png) |
+| Christmas | The last minute of the year | New Year |
 
 | Menu | | |
 |:-:|:-:|:-:|

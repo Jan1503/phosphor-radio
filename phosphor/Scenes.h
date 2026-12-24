@@ -1,10 +1,12 @@
 // Scenes: small animated pictures in the manner of 2000s car-radio displays (own motifs, not copies):
-// dolphins, a flight over mountains, a city at night, underwater, a 3D spectrum landscape and a race track.
+// dolphins, a flight over mountains, a city at night, underwater, a 3D spectrum landscape and a race track;
+// Festive.h adds two for the holidays.
 // They are drawn live from lines, arcs and a few sums of sines (no bitmaps), some follow the music.
 // Each fills y 9..63; Vfd.h puts the title and the clock in the strip above.
 #pragma once
 
-static const int FirstScene = 7, SceneCount = 6;
+static const int FirstScene = 7, SceneCount = 8;
+static const int RegularScenes = 6;       // these take turns; the last two (Christmas, New Year) only when chosen or due
 
 static uint32_t hash32(uint32_t x) {
   x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
@@ -363,6 +365,8 @@ static void sceneRace(U8G2 &g, uint32_t now) {
   }
 }
 
+#include "Festive.h"
+
 static void drawScene(U8G2 &g, int scene, uint32_t now) {
   switch (scene) {
     case 0: sceneDolphins(g, now); break;
@@ -370,6 +374,13 @@ static void drawScene(U8G2 &g, int scene, uint32_t now) {
     case 2: sceneCity(g, now); break;
     case 3: sceneUnderwater(g, now); break;
     case 4: scene3dEq(g, now); break;
+    case 6: sceneChristmas(g, now); break;
+    case 7: {
+      int year;
+      float left = newYearLeft(year);
+      sceneNewYear(g, now, left, year);
+      break;
+    }
     default: sceneRace(g, now); break;
   }
 }

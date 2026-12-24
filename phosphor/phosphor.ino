@@ -30,7 +30,7 @@
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 
-#define FW_VERSION "0.16.0"
+#define FW_VERSION "0.17.0"
 #define PRODUCT "Phosphor"
 
 #include "Board.h"
@@ -59,6 +59,7 @@ struct Settings {
   uint8_t sceneMin = 0;       // the animations change among themselves every n minutes (0 = no)
   uint8_t anim = 0;           // the animation (Pioneer scene) the view gives way to: 0 none, 1.. the scenes
   uint8_t animAfter = 2;      // ... after this many minutes without the knob, while something plays
+  bool festive = true;        // 24 and 31 December: the scene of the day by itself
   bool nightDim = true;       // 22:00 to 7:00 the display is darker
   bool logos = false;         // the station's logo on Now playing (32 px: often too small to read)
   String wxPlace;             // the town for the weather on the idle clocks ("" = none)
@@ -97,6 +98,7 @@ static void loadSettings() {
   cfg.anim = prefs.getUChar("anim", 0);
   cfg.animAfter = prefs.getUChar("animaft", 2);
   if (cfg.view >= 7) { cfg.anim = cfg.view - 6; cfg.view = 0; }   // a scene as the view (before 0.7): now the animation
+  cfg.festive = prefs.getBool("festive", true);
   cfg.nightDim = prefs.getBool("night", true);
   cfg.logos = prefs.getBool("logos", false);
   prefs.end();
@@ -131,6 +133,7 @@ static void saveSettings() {
   prefs.putUChar("scmin", cfg.sceneMin);
   prefs.putUChar("anim", cfg.anim);
   prefs.putUChar("animaft", cfg.animAfter);
+  prefs.putBool("festive", cfg.festive);
   prefs.putBool("night", cfg.nightDim);
   prefs.putBool("logos", cfg.logos);
   prefs.end();
@@ -255,6 +258,7 @@ static volatile bool g_volumeOverlay = false;
 static volatile uint32_t g_lastKnob = 0;
 static volatile int g_previewView = -1;        // /preview: a view or scene shown for a while, nothing saved
 static volatile uint32_t g_previewUntil = 0;
+static volatile uint32_t g_previewMidnight = 0;   // a pretended New Year for the preview (ms, 0 = the real one)
 static volatile bool g_animShown = false;
 static uint32_t g_volumeShownAt = 0;
 

@@ -123,7 +123,7 @@ in place: click, turn, click again. The menu closes after 15 s (search: 40 s).
 | verpixeld | verpixeld's favorites and radio lists, wall (layouts, on/off, visualizer, brightness), its sleep timer and alarm, playback (shuffle, repeat, remember song) |
 | Alarm | the board's two alarms: on/off, time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (last station, a favorite, Music: the folder that played last, a beep), volume, "Try it now" |
 | Sound | bass (a bell at 80-250 Hz, "Bass at") and treble (shelf at 4 kHz), ±6 dB (a limiter at the output keeps a boost from clipping), balance, stereo/mono, speaker on/off (off = line out only), test tone left/right |
-| Display | brightness, view (7, see below; never changes by itself), animation (off or one of the scenes), animation after (1-30 min without the knob while something plays), animations change (off, 1, 5, 15, 30 min), idle picture (clock, stars or the scenes in turn), darker at night, station logos (N16R8, off by default) |
+| Display | brightness, view (7, see below; never changes by itself), animation (off or one of the scenes), animation after (1-30 min without the knob while something plays), animations change (off, 1, 5, 15, 30 min), holiday anim. (on: Christmas and New Year by themselves on their days, see below), idle picture (clock, stars or the scenes in turn), darker at night, station logos (N16R8, off by default) |
 | Setup | standby, Wi-Fi network (change, or a new one by phone), Wi-Fi sign-in page, IP, Wi-Fi, buffer, verpixeld seen, firmware, restart |
 
 **Search (letter wheel):** as on old hi-fi tuners: turn = letter (OK, DEL, space, A-Z, 0-9, & - . '),
@@ -405,7 +405,7 @@ peak hold and a scale stretched near 0 dB; 32 spectrum columns with falling peak
 range; a triggered scope with automatic gain; a goniometer with L/R levels and correlation; a big clock.
 Idle: the clock, a starfield with a drifting clock, or the scenes in turn.
 
-**Animations** (the scenes 7-12, small animated pictures in the manner of 2000s car-radio displays, own motifs drawn
+**Animations** (the scenes 7-14, small animated pictures in the manner of 2000s car-radio displays, own motifs drawn
 from lines and sines, with the title and the clock in a strip on top): dolphins leaping out of rolling
 waves (higher when it is loud), a flight over mountain ridges, a city at night, underwater with fish and
 bubbles, a 3D spectrum landscape on a floating horizon, a race track. They are kept apart from the views:
@@ -413,8 +413,22 @@ the view stays as chosen, and after "animation after" minutes without the knob (
 chosen animation takes over; "animations change" moves on to the next one every n minutes, each change
 dissolving in. The first use of the knob brings the view back (a click does nothing else).
 
-`GET /screen` returns the picture on the glass as a PBM (128x64), `/view?n=0..12` (GET or POST) sets
-the view (7-12 set the animation), and `/ui?e=turn|click|double|hold|long|pressturn&d=<n>` works the knob, for screenshots and tests.
+**Christmas and New Year** (scenes 13 and 14) can be chosen like any other animation; they stay then and do
+not take turns with the rest. With "Holiday anim." on (the default) they also come by themselves, even with
+the animation off:
+
+- 24 December: snow on a cottage, a snowman and a tree whose lights follow the music; every half minute
+  Santa's sleigh crosses the moon and writes a greeting.
+- 31 December until 6:00 on 1 January: fireworks over the roofs (more when it is loud) with the time left to
+  midnight, the last minute counted down in big figures, then the new year.
+
+While something plays they come after "animation after" minutes without the knob, around midnight after 10
+seconds. Without music they take the place of the idle picture for 3 of every 5 minutes. In standby the dim
+clock stays. The time comes from the network (NTP); without it nothing comes by itself.
+
+`GET /screen` returns the picture on the glass as a PBM (128x64), `/view?n=0..14` (GET or POST) sets
+the view (7-14 set the animation), `/preview?n=<0..14>` shows one for 10 s while something plays
+(`/preview?n=14&left=20`: New Year as if midnight were 20 s away), and `/ui?e=turn|click|double|hold|long|pressturn&d=<n>` works the knob, for screenshots and tests.
 `/alarm` (GET) gives alarms, sleep timer and standby; POST `i=<0|1>&on=&min=&days=&station=&vol=`
 (station: a favorite, -1 last station, -2 beep, -3 music),
 `test=<i>`, `stop=1`, `sleep=1` (next step) or `sleep=<min>`, `standby=0|1`.

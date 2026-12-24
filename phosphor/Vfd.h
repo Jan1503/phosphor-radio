@@ -828,12 +828,18 @@ void Vfd::frame(uint32_t now) {
       drawTuning(now);
       idle = false;
     } else if (idle) {
-      if (cfg.idleMode == 2) {
+      // On a holiday its scene, but 2 of 5 minutes the usual picture (nothing should stand on the glass all day).
+      static int shownIdle = -1;
+      static uint32_t idleSince = 0;
+      int scene = festiveScene();
+      if (scene >= 0 && now / 60000 % 5 >= 3 && !aroundMidnight()) scene = -1;
+      if (scene < 0 && cfg.idleMode == 2) {
         // The scenes in turn, every n minutes as set (every minute when "off"); each change dissolves in.
         uint32_t every = (cfg.sceneMin ? cfg.sceneMin : 1) * 60000u;
-        int scene = (now / every) % SceneCount;
-        static int shownIdle = -1;
-        static uint32_t idleSince = 0;
+        scene = (now / every) % RegularScenes;
+      }
+      if (scene < 0) shownIdle = -1;
+      if (scene >= 0) {
         if (scene != shownIdle) { shownIdle = scene; idleSince = now; }
         drawSceneView(scene, now);
         if (now - idleSince < 700) dissolve((now - idleSince) / 700.0f, 0xC0FFEE + scene);
@@ -860,14 +866,19 @@ void Vfd::frame(uint32_t now) {
       // scene), which goes on to the next scene every cfg.sceneMin minutes if set. Each change dissolves in.
       int view = cfg.view % FirstScene;
       static uint32_t animSince = 0;
-      bool anim = cfg.anim && playing && (int32_t)(now - g_lastKnob) > (int32_t)(cfg.animAfter * 60000u);
+      // On 24 and 31 December the scene of the day comes instead, if wanted also without a chosen animation.
+      int festive = festiveScene();
+      int32_t quiet = festive >= 0 && aroundMidnight() ? 10000 : (int32_t)(cfg.animAfter * 60000u);
+      bool anim = (cfg.anim || festive >= 0) && playing && (int32_t)(now - g_lastKnob) > quiet;
       if (anim) {
         if (!g_animShown) animSince = now;
         animNow = true;
         int k = cfg.sceneMin ? (now - animSince) / (cfg.sceneMin * 60000u) : 0;
-        view = FirstScene + (cfg.anim - 1 + k) % SceneCount;
+        int chosen = cfg.anim - 1;
+        view = FirstScene + (festive >= 0 ? festive : chosen >= RegularScenes ? chosen : (chosen + k) % RegularScenes);
       }
       if (g_previewView >= 0 && (int32_t)(now - g_previewUntil) < 0) view = g_previewView;
+      else g_previewMidnight = 0;
       static int shownView = -1;
       static uint32_t viewSince = 0;
       if (view != shownView) { shownView = view; viewSince = now; }

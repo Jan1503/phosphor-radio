@@ -59,7 +59,7 @@ enum Id : uint8_t {
   I_BASS, I_BASSF, I_TREBLE, I_BALANCE, I_STEREO, I_SPEAKER, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
   I_RPLAY, I_RSAVE, I_RREMOVE, I_RTOP, I_RGENRE, I_TOVPX, I_SLEEP,
   I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_LOGOS, I_STANDBY, I_RESTART,
-  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE, I_MFIND, I_MPODS, I_MTIDAL, I_SIGNIN, I_NET, I_NETSETUP, I_MKIND
+  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE, I_MFIND, I_MPODS, I_MTIDAL, I_SIGNIN, I_NET, I_NETSETUP, I_MKIND, I_FESTIVE
 };
 
 struct MItem {
@@ -406,6 +406,7 @@ static void build(uint8_t s) {
         else snprintf(v, sizeof v, "off");
         add(K_VALUE, I_SCENEMIN, "Anim. change", v);
       }
+      add(K_TOGGLE, I_FESTIVE, "Holiday anim.", onOff(cfg.festive));   // by itself on 24 and 31 December
       add(K_VALUE, I_IDLE, "Idle", cfg.idleMode == 2 ? "Scenes" : cfg.idleMode == 1 ? "Stars" : "Clock");
       add(K_TOGGLE, I_NIGHT, "Darker at night", onOff(cfg.nightDim));
       if (radio.available) add(K_TOGGLE, I_LOGOS, "Station logos", onOff(cfg.logos));
@@ -647,6 +648,7 @@ static void activate(const MItem &it) {
           alarmClock.save();
           break;
         }
+        case I_FESTIVE: cfg.festive = !cfg.festive; saveSoon(); break;
         case I_NIGHT: cfg.nightDim = !cfg.nightDim; saveSoon(); break;
         case I_LOGOS: cfg.logos = !cfg.logos; saveSoon(); break;
         case I_MSHUFFLE: music.setShuffle(!music.shuffle); break;
