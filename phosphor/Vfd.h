@@ -70,6 +70,12 @@ struct Vfd {
     pinMode(PIN_VFD_RES, OUTPUT);
     hi(M_CSS | M_SCK);
     updateTiming();
+    restartGlass();
+    ready = true;
+  }
+
+  /** Reset and set-up of the display itself: at the start, and after its 5 V dipped (Power.h). */
+  void restartGlass() {
     // The datasheet gives no ready time after a reset; 250 ms works, 50 ms did not. Twice, to be sure.
     for (int pass = 0; pass < 2; pass++) {
       digitalWrite(PIN_VFD_RES, LOW);
@@ -81,7 +87,6 @@ struct Vfd {
       setupAreas(cfg.vfdBright);
     }
     sentValid = false;
-    ready = true;
   }
 
   /** Sends the pages that changed (all of them when forced). */
@@ -250,6 +255,16 @@ struct Vfd {
     g.drawTriangle(x + 5, y + 3, x + 1, y + 8, x + 10, y + 8);
   }
 
+  /** The cell's level, 13 x 6 px, top left at x, y: blinks when low, fills up in steps with the charger in. */
+  void batteryIcon(int x, int y, uint32_t now) {
+    if (power.low() && (now / 500) % 2) return;
+    g.drawFrame(x, y, 12, 6);
+    g.drawVLine(x + 12, y + 2, 2);
+    int w = (power.pct * 8 + 50) / 100;
+    if (power.plugged) w += (now / 400) % (9 - min(w, 8));
+    if (w > 0) g.drawBox(x + 2, y + 2, w, 2);
+  }
+
   void drawPlaying(uint32_t now) {
     static uint32_t titleSince = 0, artistSince = 0;
     static char lastTitle[100], lastArtist[100];
@@ -364,6 +379,13 @@ struct Vfd {
 
     // Volume and clock on the right.
     char v[12], c[8];
+    if (power.shows()) {
+      batteryIcon(100, 35, now);
+      snprintf(v, sizeof v, "%d", (int)power.pct);
+      g.setFont(u8g2_font_4x6_tf);
+      g.drawStr(115, 41, v);
+      g.setFont(u8g2_font_5x8_tf);
+    }
     speakerIcon(100, 50);
     if (effectiveMute()) snprintf(v, sizeof v, "off");
     else snprintf(v, sizeof v, "%u", effectiveVolume());
@@ -529,6 +551,8 @@ struct Vfd {
     int lw = dw + (a[0] ? (d[0] ? 8 : 0) + 11 + g.getStrWidth(a) : 0);
     int ww = weatherWidth();
     if (ww) lw += (lw ? 8 : 0) + ww;
+    bool bat = power.shows() && lw + 19 <= 128;   // the cell, if there is room
+    if (bat) lw += 19;
     int lx = constrain(x + (w - lw) / 2, 0, max(0, 128 - lw));
     g.setFont(u8g2_font_5x8_tf);
     g.drawStr(lx, y + 14, d);
@@ -540,6 +564,7 @@ struct Vfd {
       ex = bx + 11 + g.getStrWidth(a);
     }
     if (ww) weatherBadge(ex + (ex > lx ? 8 : 0), y + 14);
+    if (bat) batteryIcon(lx + lw - 13, y + 8, now);
   }
 
   /** The alarm rings: a big swinging bell, the time, and what the knob does. */
@@ -753,6 +778,12 @@ void Vfd::task(void *) {
       ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
       continue;
     }
+    if (g_glassDownAt) {                 // the charger was pulled: the glass waits in reset for steady 5 V
+      if (now - g_glassDownAt < 600) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50)); continue; }
+      g_glassDownAt = 0;
+      vfd.restartGlass();
+      now = repairAt = millis();
+    }
     if (cfg.vfd && vfd.ready) {
       vfd.frame(now);
       if (now - repairAt > 5000) {       // a disturbed command byte is undone within 5 s
@@ -786,6 +817,12 @@ void Vfd::frame(uint32_t now) {
 
   if (burning) {
     drawSmoke(now);   // before everything else
+    lastActive = now;
+    idle = false;
+  } else if (power.leaving) {
+    const char *t = (const char *)power.leaving;
+    g.setFont(u8g2_font_helvB12_tf);
+    g.drawStr((128 - g.getStrWidth(t)) / 2, 37, t);
     lastActive = now;
     idle = false;
   } else if (splash) {

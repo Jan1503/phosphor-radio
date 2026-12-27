@@ -19,6 +19,7 @@ the **ESP32-S3-Zero**.
 | VFD SCK / RXD / /CSS / C/D / /RESET (via level shifter) | 9 / 10 / 11 / 12 / 13 | same |
 | RGB LED | 48 | 21 |
 | optional keys: source / favorite (to GND) | 1 / 2 | - |
+| optional: battery voltage / charger plugged in / power off ([Battery](#battery-n16r8-only-optional-parts)) | 8 / 14 / 21 | - |
 
 On the N16R8 use the USB-C marked **USB** (native) for flashing and the serial console. GPIO 35-37 are the
 octal PSRAM; leave them alone.
@@ -124,7 +125,7 @@ in place: click, turn, click again. The menu closes after 15 s (search: 40 s).
 | Alarm | the board's two alarms: on/off, time, days (every day, Mon-Fri, Sat-Sun, once), what wakes (last station, a favorite, Music: the folder that played last, a beep), volume, "Try it now" |
 | Sound | bass (a bell at 80-250 Hz, "Bass at") and treble (shelf at 4 kHz), ±6 dB (a limiter at the output keeps a boost from clipping), balance, stereo/mono, speaker on/off (off = line out only), test tone left/right |
 | Display | brightness, view (7, see below; never changes by itself), animation (off or one of the scenes), animation after (1-30 min without the knob while something plays), animations change (off, 1, 5, 15, 30 min), holiday anim. (on: Christmas and New Year by themselves on their days, see below), idle picture (clock, stars or the scenes in turn), darker at night, station logos (N16R8, off by default) |
-| Setup | standby, Wi-Fi network (change, or a new one by phone), Wi-Fi sign-in page, IP, Wi-Fi, buffer, verpixeld seen, firmware, restart |
+| Setup | standby, power off, battery and charger (with the battery parts), Wi-Fi network (change, or a new one by phone), Wi-Fi sign-in page, IP, Wi-Fi, buffer, verpixeld seen, firmware, restart |
 
 **Search (letter wheel):** as on old hi-fi tuners: turn = letter (OK, DEL, space, A-Z, 0-9, & - . '),
 click = take it, hold = back. 1.2 s after the last letter the board asks radio-browser.info itself and
@@ -370,10 +371,40 @@ The compressed ALAC path decoded 100 frames from ffmpeg's encoder bit-exactly to
 real time). Tested 04.12. with an iPhone: plays, pause and play from the knob and from the phone, volume
 both ways. `/status` has an `airplay` block (packets, asked again, lost, late, drift corrections, parked).
 
+## Battery (N16R8 only, optional parts)
+
+For a cell behind an HW-775 (IP5306). Three small circuits; without the first one nothing of this shows and nothing
+switches off (the board finds out by itself).
+
+| GPIO | Circuit | For |
+|---|---|---|
+| 8 | BAT+ – 47 kΩ – GPIO 8 – 27 kΩ – GND | the cell's voltage |
+| 14 | VIN (charger's 5 V) – 100 kΩ – GPIO 14 – 150 kΩ – GND | charger plugged in or not |
+| 21 | GPIO 21 – 10 kΩ – base of a BC547, emitter to GND, collector to the contact of the HW-775's button that is not GND | switching off |
+
+Measure before connecting the GPIOs: about 1.2 to 1.55 V at the first middle, 3.0 V at the second.
+
+- **Display:** a battery with its percentage stands on Now playing, and one in standby (moving while it charges);
+  plugging in and out is announced. The percentage comes from the voltage alone, so it is a rough one. It only rises
+  on the charger and only falls on the cell, slowly; what the charging current adds to the voltage is measured at each
+  change and taken off. Near full the voltage stands still, there it counts up by time.
+- **Calibrate:** measure the cell with a multimeter and enter the volts on the web page (Battery). Up to 10 % off the
+  47k/27k values are taken; anything else is a wiring fault.
+- **Low:** below 3.48 V the battery blinks and a message comes every 5 minutes. After a minute below 3.30 V the board
+  switches the HW-775 off (not with the charger in; with a smoke alarm on only below 3.10 V).
+- **Power off:** Setup, "Power off", or the web page (`POST /off`). Two short presses on the HW-775's button, by the
+  transistor. Only that button switches it on again. Not tested on the device yet, nor is
+  switching off when empty.
+- **Charger pulled out:** the HW-775's 5 V dip while it changes over to the cell. The board holds the VFD, the biggest
+  load, in reset for 0.6 s then and starts it anew. On the
+  first build that is not enough: the ESP32 loses its supply too and starts anew by itself (it needs a buffer of its own).
+
+`/status` has it all as `bat`: volts, millivolts at the pin, percent, charger, and how often it was pulled out.
+
 ## Web page and update
 
 `http://<ip>:5000/`: status, volume, jitter cushion, VFD on/off, brightness and clock, encoder steps and
-direction, weather place, the songs played (`/history`, JSON), Wi-Fi, name, firmware upload, restart.
+direction, weather place, the songs played (`/history`, JSON), Wi-Fi, battery, name, firmware upload, restart.
 `/status` is what verpixeld reads.
 
 ```powershell

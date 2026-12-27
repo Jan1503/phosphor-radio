@@ -27,6 +27,9 @@ static const int PIN_LED = 48;      // WS2812 on the board
 static const int PIN_BOOT = 0;
 static const int PIN_KEY_SOURCE = 1;  // optional push button to GND: next source
 static const int PIN_KEY_FAV = 2;     // optional push button to GND: next favorite
+static const int PIN_BAT = 8;         // optional, Power.h: BAT+ -47k- here -27k- GND
+static const int PIN_VIN = 14;        // optional: charger's 5 V -100k- here -150k- GND
+static const int PIN_OFF = 21;        // optional: -10k- base of a BC547 across the HW-775's button
 #else
 #define BOARD_NAME "ESP32-S3-Zero"
 #define HAS_RADIO 0                 // no PSRAM, 1.25 MB app partition: verpixeld only
@@ -47,4 +50,7 @@ static const int PIN_LED = 21;
 static const int PIN_BOOT = 0;
 static const int PIN_KEY_SOURCE = -1;
 static const int PIN_KEY_FAV = -1;
+static const int PIN_BAT = -1;
+static const int PIN_VIN = -1;
+static const int PIN_OFF = -1;
 #endif

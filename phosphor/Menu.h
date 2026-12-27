@@ -59,7 +59,7 @@ enum Id : uint8_t {
   I_BASS, I_BASSF, I_TREBLE, I_BALANCE, I_STEREO, I_SPEAKER, I_TONEL, I_TONER, I_VFDB, I_VIEW, I_ANIM, I_ANIMAFTER, I_IDLE, I_ENTRY,
   I_RPLAY, I_RSAVE, I_RREMOVE, I_RTOP, I_RGENRE, I_TOVPX, I_SLEEP,
   I_A_ON, I_A_TIME, I_A_DAYS, I_A_STATION, I_A_VOL, I_A_TEST, I_SCENEMIN, I_NIGHT, I_LOGOS, I_STANDBY, I_RESTART,
-  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE, I_MFIND, I_MPODS, I_MTIDAL, I_SIGNIN, I_NET, I_NETSETUP, I_MKIND, I_FESTIVE
+  I_MALL, I_MSHUF, I_MMORE, I_MLESS, I_MSEARCH, I_MSERVER, I_MSHUFFLE, I_MFIND, I_MPODS, I_MTIDAL, I_SIGNIN, I_NET, I_NETSETUP, I_MKIND, I_FESTIVE, I_OFF
 };
 
 struct MItem {
@@ -414,6 +414,13 @@ static void build(uint8_t s) {
     case S_SETUP: {
       g_title = "Setup";
       add(K_ACTION, I_STANDBY, "Standby");
+      if (power.valid) {   // the battery parts are fitted
+        char b[24];
+        add(K_ACTION, I_OFF, "Power off");
+        snprintf(b, sizeof b, "%d%% %.2f V", (int)power.pct, (float)power.volts);
+        add(K_TEXT, I_NONE, "Battery", b);
+        add(K_TEXT, I_NONE, "Charger", power.plugged ? "plugged in" : "no");
+      }
       add(K_SUB, I_NONE, "Wi-Fi network", "", S_WIFI);
       if (WiFi.status() == WL_CONNECTED) add(K_ACTION, I_SIGNIN, wlan.relay ? "Close Wi-Fi sign-in" : "Wi-Fi sign-in page");
       // Info as label and value, each short enough for a row next to the scroll bar (~19 signs).
@@ -708,6 +715,7 @@ static void activate(const MItem &it) {
         }
         case I_A_TEST: closeMenu(); alarmClock.ring(menu.alarmIdx); break;
         case I_STANDBY: closeMenu(); alarmClock.enterStandby(); break;
+        case I_OFF: closeMenu(); power.offWanted = true; break;   // the HW-775's button switches on again
         case I_SIGNIN: if (wlan.relay) wlan.stopRelay(); else if (!wlan.startRelay(true)) toast("Did not work"); closeMenu(); break;
         case I_NET:
           if (it.index < 0 || it.index >= wlan.count) break;

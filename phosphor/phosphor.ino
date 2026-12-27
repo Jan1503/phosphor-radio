@@ -30,7 +30,7 @@
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 
-#define FW_VERSION "0.17.0"
+#define FW_VERSION "0.18.0"
 #define PRODUCT "Phosphor"
 
 #include "Board.h"
@@ -63,6 +63,7 @@ struct Settings {
   bool nightDim = true;       // 22:00 to 7:00 the display is darker
   bool logos = false;         // the station's logo on Now playing (32 px: often too small to read)
   String wxPlace;             // the town for the weather on the idle clocks ("" = none)
+  float batFactor = 2.7407f;  // cell voltage / pin voltage: 47k and 27k, or as calibrated
   float wxLat = 0, wxLon = 0; // its coordinates, found once by geocoding
 };
 static Settings cfg;
@@ -101,6 +102,7 @@ static void loadSettings() {
   cfg.festive = prefs.getBool("festive", true);
   cfg.nightDim = prefs.getBool("night", true);
   cfg.logos = prefs.getBool("logos", false);
+  cfg.batFactor = prefs.getFloat("batf", 2.7407f);
   prefs.end();
 }
 
@@ -136,6 +138,7 @@ static void saveSettings() {
   prefs.putBool("festive", cfg.festive);
   prefs.putBool("night", cfg.nightDim);
   prefs.putBool("logos", cfg.logos);
+  prefs.putFloat("batf", cfg.batFactor);
   prefs.end();
 }
 
@@ -282,6 +285,7 @@ static void uiEvent(Ev e, int d);
 #include "Music.h"
 #include "Alarm.h"
 #include "Wlan.h"
+#include "Power.h"
 #include "Vfd.h"
 #include "Net.h"
 #include "Menu.h"
@@ -433,6 +437,7 @@ void setup() {
   else snprintf(g_hostname, sizeof g_hostname, "phosphor-%02x%02x", m4, m5);
 
   if (cfg.vfd) vfd.begin();
+  power.begin();
 
   audio.begin();
   input.begin();
@@ -465,6 +470,7 @@ void loop() {
   menuLoop();
   alarmClock.loop();
   updateLed();
+  power.loop();
   radio.noteOn();
   // Firmware good after 60 s with the tasks alive (they feed the watchdog; a hang restarts before this),
   // and with memory left for Wi-Fi: a build that ate the internal RAM kept Wi-Fi "connected" but deaf

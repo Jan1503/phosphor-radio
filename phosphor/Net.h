@@ -276,6 +276,9 @@ input[type=range]{flex:1}button{cursor:pointer}.k{color:#888}.it{display:flex;al
 <label>Password <input type="password" id="pass" maxlength="64" autocomplete="new-password" style="flex:1"></label>
 <button onclick="wifi(0)">Connect and restart</button> <button onclick="wifi(1)">Only remember</button>
 <div id="sgn" class="k"></div></fieldset>
+<fieldset id="batf" hidden><legend>Battery</legend><label>Level <span id="bat"></span></label>
+<label>Calibrate: volts measured at the cell <span><input id="batv" inputmode="decimal" placeholder="4.06" style="width:70px"> <button onclick="set('batv',$('batv').value)">Use</button></span></label>
+<label>Power off <button onclick="if(confirm('Switch off? Only the button on the back switches it on again.'))fetch('/off',{method:'POST'})">Off</button></label></fieldset>
 <fieldset><legend>System</legend><label>Name <input id="name" placeholder="phosphor-xxxx"></label>
 <label>Firmware <input type="file" id="fw" accept=".bin"><button onclick="upd()">Update</button></label>
 <button onclick="fetch('/reboot',{method:'POST'})">Restart</button> <span class="k" id="msg"></span></fieldset>
@@ -288,6 +291,7 @@ function show(s){$('h').textContent=s.host;$('st').textContent=
 `underruns ${s.underrun}  overruns ${s.overrun}  lost ${s.lost}  packets ${s.packets}\n`+
 `gaps ${s.holes}  filled by copies ${s.filled}  copies ${s.dups}  late ${s.late}\n${s.title||''}`+(s.pics?`\npictures: ${s.pics}`:'');
 if(s.wx)$('wx').textContent=s.wx.err?s.wx.err:s.wx.valid?`${s.wx.found}: ${s.wx.temp} °C, code ${s.wx.code}`:(s.wx.place?'asking ...':'');
+const b=s.bat;$('batf').hidden=!(b&&b.ok);if(b&&b.ok)$('bat').textContent=`${b.pct} %, ${b.v.toFixed(2)} V, ${b.plug?'charger plugged in':'on battery'}`;
 $('vv').textContent=s.vol;if(first||document.activeElement!==$('vol'))$('vol').value=s.vol;
 if(first){$('mute').checked=!!s.mute;$('cush').value=s.cush;$('vfd').checked=!!s.vfd;$('vfdb').value=s.vfdb;
 $('vfdk').value=s.vfdk;$('encs').value=s.encs;$('encr').checked=!!s.encr;$('name').value=s.name;$('stereo').checked=!!s.stereo;$('speaker').checked=!!s.speaker;$('bg').checked=!!s.bg;$('dupms').value=s.dupms;$('bass').value=s.bass;$('bassf').value=s.bassf;$('treble').value=s.treble;
@@ -764,6 +768,12 @@ struct Net {
     // 1: a small text screen (title, clock); 0: none. verpixeld sends neither pictures nor lists.
     j += ",\"screen\":" + String(cfg.vfd ? 1 : 0);
     j += ",\"gain\":" + String(audio.gainQ15) + ",\"amp\":" + String(audio.ampOn ? 1 : 0);
+    if (power.fitted) {
+      j += ",\"bat\":{\"ok\":" + String(power.valid ? 1 : 0) + ",\"v\":" + String((float)power.volts, 3) + ",\"pin\":" + String((float)power.pinMv, 0);
+      j += ",\"pct\":" + String((int)power.pct) + ",\"plug\":" + String(power.plugged ? 1 : 0) + ",\"probe\":[" + String(power.probeOpen, 0) + "," + String(power.probeLoaded, 0) + "],\"unplugs\":" + String((uint32_t)g_unplugs) + "}";
+    } else if (PIN_BAT >= 0) {   // what the search for the divider saw
+      j += ",\"batPin\":[" + String(power.probeOpen, 0) + "," + String(power.probeLoaded, 0) + "," + String(digitalRead(PIN_VIN)) + "]";
+    }
     j += ",\"smoke\":" + String(smoke.active() ? 1 : 0);
     j += ",\"vol\":" + String(effectiveVolume()) + ",\"mute\":" + String(effectiveMute() ? 1 : 0);
     j += ",\"up\":" + String(millis() / 1000) + ",\"live\":" + String(audio.live ? 1 : 0);
@@ -1092,6 +1102,11 @@ struct Net {
         for (int i = 0; i < BassFreqCount; i++) if (BassFreqs[i] == f) { cfg.bassHz = f; audio.eqDirty = true; save = true; }
       }
       if (web->hasArg("logos")) { cfg.logos = web->arg("logos").toInt() != 0; save = true; }
+      if (web->hasArg("batv")) {   // the voltage measured at the cell: calibrates the divider
+        String b = web->arg("batv");
+        b.replace(',', '.');
+        if (power.calibrate(b.toFloat())) save = true;
+      }
       if (web->hasArg("wxplace")) {
         String p = web->arg("wxplace");
         p.trim();
@@ -1137,6 +1152,12 @@ struct Net {
       }
       j += "]}";
       web->send(200, "application/json", j);
+    });
+    // The HW-775 switches the 5 V off; only its own button brings them back.
+    web->on("/off", HTTP_POST, [this]() {
+      if (!power.valid) { web->send(409, "text/plain", "no battery parts"); return; }
+      web->send(200, "text/plain", "switching off");
+      power.offWanted = true;
     });
     web->on("/reboot", HTTP_POST, [this]() { web->send(200, "text/plain", "restarting"); restartNow(); });
     // curl -H "Expect:" --data-binary @fw.bin http://<ip>:5000/update  (raw body)
